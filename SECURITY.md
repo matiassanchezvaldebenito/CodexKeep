@@ -4,9 +4,11 @@ Este documento describe el [ejecutable nativo de CodexKeep](Rust/Next/engine/REA
 
 ## Datos locales
 
-- El [archivo de trabajo](Rust/Next/engine/vault.rs) se guarda en `%LOCALAPPDATA%\CodexKeep\Native\workspace.dpapi`. Incluye configuración de perfiles, identificadores de hilos, títulos de origen o extractos de la primera línea, rutas de carpetas, orden y estado de los cuadros, títulos locales, notas privadas, borradores, instrucciones en cola y envíos pendientes. DPAPI protege el archivo para el usuario actual de Windows. Un proceso que se ejecute con la misma identidad puede acceder a los datos. El contenido también existe en memoria mientras se usa la aplicación.
+- El [archivo de trabajo](Rust/Next/engine/vault.rs) se guarda en `%LOCALAPPDATA%\CodexKeep\Native\workspace.dpapi`. Incluye configuración de perfiles, identificadores de hilos, títulos de origen o extractos de la primera línea, rutas de carpetas y repositorios, orden y estado de los cuadros, títulos locales, notas privadas, borradores, instrucciones en cola y envíos pendientes. DPAPI protege el archivo para el usuario actual de Windows. Un proceso que se ejecute con la misma identidad puede acceder a los datos. El contenido también existe en memoria mientras se usa la aplicación.
 - Codex administra la autenticación y los historiales. CodexKeep consulta los mensajes recientes mediante un [proceso local de Codex](Rust/Next/engine/reader.rs). Utiliza una instalación de confianza y verifica qué ejecutable resuelve el [lanzador](Rust/Next/Start-CodexKeep.ps1).
 - El archivo de importación permanece en su ubicación original. Puede contener identificadores de cuenta, espacios de trabajo, rutas e hilos en texto claro. Guárdalo fuera del repositorio y de las carpetas compartidas. Evita incluir claves, contraseñas o tokens.
+
+El indicador de rama lee metadatos locales de Git. No inicia procesos de Git ni consulta remotos. Las rutas manuales se guardan cifradas por cuenta e hilo y no se añaden a las instrucciones enviadas a Codex.
 
 ## Cuentas y envíos
 

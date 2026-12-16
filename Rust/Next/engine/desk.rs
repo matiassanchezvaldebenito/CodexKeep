@@ -35,6 +35,7 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
                 | "undo"
                 | "rename"
                 | "note"
+                | "repo"
         )
     {
         return false;
@@ -81,6 +82,7 @@ pub struct Desk {
     hidden: Vec<(usize, usize)>,
     active: Vec<bool>,
     recent: Vec<History>,
+    pub branches: std::collections::HashMap<(usize, String), (String, bool)>,
     pub more: Vec<std::collections::HashSet<String>>,
     dirty: bool,
     pub error: bool,
@@ -231,6 +233,30 @@ impl Desk {
         }
         let item = &self.data["state"][self.key(slot)];
         Some((item["title"].as_str()?, item["cwd"].as_str()?))
+    }
+    pub fn remember_metadata(&mut self, slot: usize, title: &str, cwd: &str) -> Result<()> {
+        if !self.enabled(slot) {
+            return Err("cuenta sin verificar");
+        }
+        if cwd.is_empty()
+            || self
+                .metadata(slot)
+                .is_some_and(|(_, path)| !path.is_empty())
+        {
+            return Ok(());
+        }
+        let key = self.key(slot);
+        let mut item = self.data["state"][&key].clone();
+        if !item.is_null() && !item.is_object() {
+            return Err("Estado de hilo incorrecto");
+        }
+        if item["title"].is_null() {
+            item["title"] = json!(title);
+        }
+        if item["cwd"].as_str().is_none_or(str::is_empty) {
+            item["cwd"] = json!(cwd);
+        }
+        self.commit(&key, item)
     }
     // The worker has already checked the live identity and verified this
     // specific ID. Recheck the local session before changing its routes.
@@ -429,6 +455,7 @@ impl Desk {
                 hidden,
                 active: vec![false; n],
                 recent: vec![History::new(); n],
+                branches: Default::default(),
                 more: vec![Default::default(); n],
                 dirty: false,
                 error: false,
@@ -460,6 +487,74 @@ impl Desk {
         self.position_of(slot).is_some()
             && self.routes.get(slot).is_some_and(|(i, _)| self.active[*i])
     }
+    // The selector returns absolute Windows paths. Keep disconnected folders
+    // for later display, without probing a drive on the UI thread.
+    fn repository_folder(folder: &str) -> Result<String> {
+        let invalid = "Selecciona carpetas locales con rutas absolutas.";
+        let path = Path::new(folder);
+        if !path.is_absolute()
+            || !matches!(
+                path.components().next(),
+                Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))
+            )
+        {
+            return Err(invalid);
+        }
+        let mut normalized = folder[..2].to_owned();
+        normalized.push('\\');
+        for part in folder[2..]
+            .split(['\\', '/'])
+            .filter(|s| !s.is_empty() && *s != ".")
+        {
+            if !crate::repo::safe_name(part) {
+                return Err(invalid);
+            }
+            if normalized.len() > 3 {
+                normalized.push('\\');
+            }
+            normalized.push_str(part);
+        }
+        Ok(normalized)
+    }
+    pub fn repositories(&self, slot: usize) -> Vec<String> {
+        if !self.enabled(slot) {
+            return Vec::new();
+        }
+        self.data["state"][self.key(slot)]["repositories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    }
+    pub fn set_repositories(&mut self, slot: usize, folders: &[String]) -> Result<()> {
+        if !self.enabled(slot) {
+            return Err("cuenta sin verificar");
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut next = Vec::new();
+        for folder in folders {
+            let path = Self::repository_folder(folder)?;
+            if seen.insert(path.to_lowercase()) {
+                next.push(path);
+            }
+        }
+        if self.repositories(slot) == next {
+            return Ok(());
+        }
+        let key = self.key(slot);
+        let mut item = self.data["state"][&key].clone();
+        if next.is_empty() {
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("repositories");
+            }
+        } else {
+            item["repositories"] = json!(next);
+        }
+        self.commit(&key, item)
+    }
+
     pub fn detail(&self, slot: usize, field: Detail) -> Option<&str> {
         if !self.enabled(slot) {
             return None;
@@ -1210,6 +1305,130 @@ mod tests {
         assert_eq!(d.slot_at(0), Some(first));
         cleanup(root, d)
     }
+    #[test]
+    fn imported_metadata_survives_restart_but_branches_do_not() {
+        let (root, mut d, _) = queued_fixture("import-metadata");
+        assert!(d.branches.is_empty());
+        d.branches.insert((0, ID.into()), ("feature".into(), true));
+        d.remember_metadata(0, "title", r"C:\repo").unwrap();
+        d.remember_metadata(0, "replacement", r"C:\different")
+            .unwrap();
+        assert_eq!(d.metadata(0), Some(("title", r"C:\repo")));
+        assert!(d.metadata(1).is_none());
+        assert!(d.queued(0));
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        assert!(d.branches.is_empty());
+        assert!(d.remember_metadata(1, "blocked", "path").is_err());
+        for owner in 0..2 {
+            d.observe(owner, Some(recent()));
+        }
+        assert_eq!(d.metadata(0), Some(("title", r"C:\repo")));
+        assert!(d.metadata(1).is_none());
+        fs::write(root.join("workspace.dpapi"), b"corrupt").unwrap();
+        assert!(d.remember_metadata(1, "neighbor", "path").is_err());
+        assert!(d.metadata(1).is_none());
+        cleanup(root, d);
+    }
+    #[test]
+    fn repositories_follow_verified_owner_only_and_never_enter_requests() {
+        let (root, mut d, req) = queued_fixture("repositories");
+        let first = r"C:\private-repo";
+        let second = r"D:\other";
+        d.set_repositories(0, &[first.into(), "c:/PRIVATE-REPO/".into(), second.into()])
+            .unwrap();
+        assert_eq!(d.repositories(0), [first, second]);
+        assert!(d.repositories(1).is_empty());
+        d.set_repositories(1, &[second.into()]).unwrap();
+        assert!(d.metadata(0).is_none());
+        delivered(&mut d, &req);
+        let request = d.prepare_queued(0).unwrap();
+        assert!(!request.params().to_string().contains("private-repo"));
+        assert_eq!(d.fields(0, false).0, "third");
+        d.discard(1).unwrap();
+        assert!(d.repositories(1).is_empty());
+        assert!(d.set_repositories(1, &[]).is_err());
+        let bytes = fs::read(root.join("workspace.dpapi")).unwrap();
+        assert!(!bytes.windows(12).any(|w| w == b"private-repo"));
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        assert!(d.repositories(0).is_empty());
+        assert!(d.set_repositories(0, &[]).is_err());
+        d.observe(0, Some(recent()));
+        d.observe(1, Some(recent()));
+        d.undo().unwrap();
+        assert_eq!(d.repositories(0), [first, second]);
+        assert_eq!(d.repositories(1), [second]);
+        d.set_repositories(0, &[]).unwrap();
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        d.observe(0, Some(recent()));
+        d.observe(1, Some(recent()));
+        assert!(d.repositories(0).is_empty());
+        assert_eq!(d.repositories(1), [second]);
+        cleanup(root, d);
+    }
+    #[test]
+    fn repository_scan_rejects_stale_results_after_lock() {
+        let (root, mut d, _) = queued_fixture("stale-repo");
+        let marker = root.join(".git");
+        fs::create_dir(&marker).unwrap();
+        fs::write(marker.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
+        d.set_repositories(0, &[root.to_str().unwrap().to_string()])
+            .unwrap();
+        let mut monitor = crate::branches::Monitor::default();
+        monitor.refresh(&mut d);
+        d.observe(0, None);
+        monitor.refresh(&mut d);
+        d.observe(0, Some(recent()));
+        d.set_repositories(0, &[]).unwrap();
+        monitor.refresh(&mut d);
+        assert!(d.branches.is_empty());
+        d.set_repositories(1, &[root.to_str().unwrap().to_string()])
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while d.branches.is_empty() && std::time::Instant::now() < deadline {
+            monitor.refresh(&mut d);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(d.branches.len(), 1);
+        assert!(d.branches[&d.routes[1]].0.ends_with(" / topic"));
+        d.observe(1, None);
+        assert!(monitor.refresh(&mut d));
+        assert!(d.branches.is_empty());
+        fs::remove_file(marker.join("HEAD")).unwrap();
+        fs::remove_dir(marker).unwrap();
+        cleanup(root, d);
+    }
+    #[test]
+    fn invalid_repository_or_failed_commit_keeps_previous_selection() {
+        let (root, mut d, _) = queued_fixture("bad-repository");
+        d.set_repositories(0, &["C:/".into()]).unwrap();
+        for path in [
+            "",
+            r"relative",
+            r"C:relative",
+            r"\relative",
+            r"\\server\share",
+            r"\\?\C:\device",
+            r"\\.\NUL",
+            r"C:\NUL.txt",
+            r"C:\com1",
+            r"C:\dir\..\other",
+            r"C:\dir:stream",
+            "C:\\bad\0name",
+        ] {
+            assert!(d
+                .set_repositories(0, &[r"C:\valid".into(), path.into()])
+                .is_err());
+            assert_eq!(d.repositories(0), [r"C:\"]);
+        }
+        fs::write(root.join("workspace.dpapi"), b"corrupt").unwrap();
+        assert!(d.set_repositories(0, &[]).is_err());
+        assert_eq!(d.repositories(0), [r"C:\"]);
+        cleanup(root, d);
+    }
+
     #[test]
     fn private_details_follow_owner_and_never_enter_requests() {
         let (root, mut d, req) = queued_fixture("details");

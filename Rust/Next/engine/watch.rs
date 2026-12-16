@@ -33,6 +33,7 @@ enum Update {
     Sent(String, String, State),
     Matches(u64, Result<Vec<Chat>>),
     Selected(u64, Result<Chat>),
+    Metadata(Chat),
     Offline,
     Locked,
     Unchanged,
@@ -174,6 +175,21 @@ fn spawn(
                         break;
                     }
                 }
+                Ok(Command::Metadata(id))
+                    if writable && profile.ids.contains(&id) && !guard.hidden.contains(&id) =>
+                {
+                    if let Some(chat) = rpc
+                        .as_mut()
+                        .and_then(|r| catalog::verify(r, &profile, &id).ok())
+                    {
+                        if tx.send((index, Update::Metadata(chat))).is_err()
+                            || unsafe { PostMessageW(hwnd, UPDATE, 0, 0) } == 0
+                        {
+                            break;
+                        }
+                    }
+                }
+                Ok(Command::Metadata(_)) => {}
                 Ok(Command::Select(ticket, id)) if writable => {
                     let result = rpc
                         .as_mut()
@@ -228,7 +244,10 @@ struct Panel {
 impl Panel {
     fn apply(&mut self, update: Update) {
         match update {
-            Update::Sent(_, _, _) | Update::Matches(..) | Update::Selected(..) => {}
+            Update::Sent(_, _, _)
+            | Update::Matches(..)
+            | Update::Selected(..)
+            | Update::Metadata(_) => {}
             Update::Ready(data) | Update::Read(data, _, _) => {
                 if data
                     .chats
@@ -311,6 +330,12 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
             } else {
                 status.into()
             };
+            if d.enabled(slot) {
+                if let Some((label, shared)) = d.branches.get(&d.routes[slot]) {
+                    fields[2] = crate::clean(label);
+                    fields[9] = u8::from(*shared).to_string();
+                }
+            }
             if let Some(text) = d.pending_text(slot) {
                 fields[2] = format!(
                     "Pendiente · {}",
@@ -441,6 +466,9 @@ unsafe fn pump(
     // A delayed result from a closed window must never satisfy a new request.
     let mut ticket = 0u64;
     let mut picker_owner = 0;
+    let mut branches = crate::branches::Monitor::default();
+    let mut requested_metadata = std::collections::HashSet::new();
+    let mut retry_metadata = std::time::Instant::now();
     let mut identity_epochs = vec![0u64; workers.len()];
     while GetMessageW(&mut msg, 0, 0, 0) > 0 {
         if msg.0 != hwnd || msg.1 != UPDATE {
@@ -565,6 +593,24 @@ unsafe fn pump(
                                 }
                             }
                         }
+                        "repo" if d.enabled(index) => {
+                            let route = d.routes[index].clone();
+                            let result = crate::repo_menu::edit(hwnd, d.repositories(index))
+                                .and_then(|folders| match folders {
+                                    None => Ok(()),
+                                    Some(paths) if d.routes.get(index) == Some(&route) => {
+                                        d.set_repositories(index, &paths)
+                                    }
+                                    Some(_) => {
+                                        Err("El cuadro cambió. Vuelve a elegir el repositorio.")
+                                    }
+                                });
+                            if let Err(e) = result {
+                                let text = e.encode_utf16().chain([0]).collect::<Vec<_>>();
+                                MessageBoxW(hwnd, text.as_ptr(), std::ptr::null(), 48);
+                            }
+                            repaint |= branches.refresh(d) || d.error;
+                        }
                         "queue" => {
                             let _ = d.queue(index, &text);
                             repaint = true;
@@ -633,6 +679,26 @@ unsafe fn pump(
                     let old = d.error;
                     let _ = d.flush();
                     repaint |= old != d.error;
+                    if poll_after_dispatch(hwnd, &msg) {
+                        repaint |= branches.refresh(d);
+                        // Older imports lack a directory. Allow another lookup
+                        // after a failed read even when snapshots stay identical.
+                        if retry_metadata.elapsed() >= Duration::from_secs(60) {
+                            requested_metadata.clear();
+                            retry_metadata = std::time::Instant::now();
+                        }
+                        for (slot, route) in d.routes.iter().enumerate() {
+                            if d.enabled(slot)
+                                && !requested_metadata.contains(route)
+                                && d.metadata(slot).is_none_or(|(_, cwd)| cwd.is_empty())
+                            {
+                                requested_metadata.insert(route.clone());
+                                let _ = workers[route.0]
+                                    .commands
+                                    .send(Command::Metadata(route.1.clone()));
+                            }
+                        }
+                    }
                 }
                 if repaint {
                     paint(hwnd, panels, Some(d))?
@@ -654,6 +720,22 @@ unsafe fn pump(
                         match result {
                             Ok(chats) => window.results(i, chats),
                             Err(e) => window.error(e),
+                        }
+                    }
+                }
+                continue;
+            }
+            Update::Metadata(chat) => {
+                if let Some(d) = desk.as_deref_mut() {
+                    if let Some(slot) = d
+                        .routes
+                        .iter()
+                        .position(|(owner, id)| *owner == i && *id == chat.id)
+                    {
+                        if d.enabled(slot) {
+                            let _ = d.remember_metadata(slot, &chat.title, &chat.cwd);
+                            branches.refresh(d);
+                            paint(hwnd, panels, Some(d))?;
                         }
                     }
                 }
@@ -719,7 +801,10 @@ unsafe fn pump(
                         }
                     }
                 }
-                Update::Offline | Update::Locked => d.observe(i, None),
+                Update::Offline | Update::Locked => {
+                    requested_metadata.retain(|route| route.0 != i);
+                    d.observe(i, None)
+                }
                 Update::Sent(id, client, state) => d.response(i, id, client, *state),
                 _ => {}
             }
@@ -746,6 +831,9 @@ unsafe fn pump(
         };
         if !matches!(update, Update::Unchanged) {
             panels[i].apply(update);
+            if let Some(d) = desk.as_deref_mut() {
+                branches.refresh(d);
+            }
             paint(hwnd, panels, desk.as_deref())?;
         }
         if let Some(test) = monitor.as_mut() {
@@ -956,6 +1044,12 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
         let hwnd = native::create_matrix(receive, 1);
         desk::activate(true);
         paint(hwnd, &panels, Some(&d)).unwrap();
+        let x = native::inspect_matrix(1, 0) + 12;
+        let y = native::inspect_matrix(1, 1) + 35;
+        let click = (x | (y << 16)) as H;
+        SendMessageW(hwnd, 0x201, 1, click);
+        SendMessageW(hwnd, 0x202, 0, click);
+        assert_eq!(desk::actions(), [("repo".to_owned(), 1, String::new())]);
         let edit = GetDlgItem(hwnd, 100);
         let extra: Vec<_> = " extra\0".encode_utf16().collect();
         SendMessageW(edit, 0xc2, 1, extra.as_ptr() as H);
@@ -1099,6 +1193,16 @@ fn add_to_earlier_profile_preserves_neighbor_and_routes_reads() {
     let request = d.prepare(d.slot_at(1).unwrap(), "neighbor").unwrap();
     assert_eq!(request.owner.0, "B");
     assert_eq!(request.thread, first);
+    d.branches
+        .insert((0, first.into()), ("project / topic".into(), true));
+    d.branches
+        .insert((1, first.into()), ("other / dev".into(), true));
+    let lines = frame(&panels, Some(&d));
+    assert!(lines.contains("project / topic"));
+    assert!(!lines.contains("other / dev"));
+    assert!(lines.contains("Pendiente · neighbor"));
+    d.observe(0, None);
+    assert!(!frame(&panels, Some(&d)).contains("project / topic"));
     assert_eq!(panels[0].chats.len(), 2);
     assert_eq!(panels[1].chats.len(), 1);
     drop(d);

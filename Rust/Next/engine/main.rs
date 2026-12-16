@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod branches;
 mod catalog;
 mod create;
 mod desk;
@@ -10,6 +11,8 @@ mod native;
 mod outbox;
 mod picker;
 mod reader;
+mod repo;
+mod repo_menu;
 mod soak;
 mod sync;
 mod vault;

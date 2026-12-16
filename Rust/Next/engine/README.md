@@ -38,6 +38,14 @@ La **×** del encabezado retira el cuadro de la ventana y conserva la conversaci
 
 Al procesar el retiro, el lector deja de consultar el historial de ese hilo. Una lectura ya iniciada puede terminar. El perfil sigue verificando la cuenta y la cuota. Al restaurar el cuadro se vuelve a solicitar el historial reciente.
 
+## Repositorios por cuadro
+
+El encabezado muestra el repositorio y su rama cuando detecta una copia local de Git en la carpeta del chat o en sus directorios superiores. Si dos cuadros visibles usan la misma copia de trabajo, el color de la línea cambia para advertir de posibles ediciones simultáneas. Las copias independientes creadas con Git worktree se distinguen por su directorio raíz. Un envío pendiente ocupa temporalmente esa línea.
+
+En el menú del cuadro, abre **Repositorios** para añadir carpetas o quitar una de la lista. **Detección automática** vuelve a usar la carpeta del chat. Cambiar esta lista solo afecta al indicador local. El directorio de ejecución de Codex se conserva.
+
+La consulta se actualiza aproximadamente cada 15 segundos. Una rama sin commits muestra su nombre. Si HEAD apunta a un commit concreto, el indicador muestra **Sin rama** y siete caracteres del identificador. Una carpeta manual sin metadatos compatibles muestra **No disponible**. Se excluyen las rutas de red, enlaces, uniones de directorios y directorios Git personalizados.
+
 ## Títulos y notas locales
 
 En el menú de cada cuadro, **Renombrar** cambia el título solo en CodexKeep. Para volver al nombre de origen deja el campo vacío y guarda. El título admite una línea de hasta 140 unidades UTF-16.

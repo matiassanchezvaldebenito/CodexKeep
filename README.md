@@ -25,6 +25,7 @@ Con una sesión de Codex abierta, ejecuta `./Start-CodexKeep.ps1` desde `Rust/Ne
 - **Continuidad.** Cada cuadro corresponde a un hilo de Codex. La aplicación vuelve a leer las conversaciones al recuperar la conexión y verifica la identidad de la cuenta antes de mostrar datos nuevos.
 - **Entrega.** El cliente guarda el pendiente cifrado antes de solicitar el envío. Si no puede confirmar el resultado, conserva el mensaje para revisión. Una desconexión no genera un reenvío automático.
 - **Privacidad.** Windows DPAPI protege los borradores, la cola, los títulos locales y las notas privadas. Las credenciales permanecen en Codex. El archivo de importación se mantiene fuera del repositorio.
+- **Repositorios.** Cada cuadro muestra la rama local y señala cuándo dos chats comparten la misma copia de trabajo. Puedes seguir varias carpetas desde el menú del cuadro.
 - **Cuota.** Con un perfil, el indicador aparece en el encabezado. Con varios, cada cuadro muestra la cuota de su cuenta. La validación con dos cuentas reales está pendiente.
 
 ## Estado de la migración
