@@ -14,6 +14,8 @@ const SHORTCUTS: [(&str, u32, u8); 4] = [
 ];
 const SHOW: i32 = 1;
 const HIDE: i32 = 2;
+const ADD: i32 = 20;
+const REMOVE: i32 = 30;
 const REPORT: i32 = 5;
 const STARTUP: i32 = 4;
 const EXIT: i32 = 3;
@@ -26,6 +28,8 @@ const NIM_DELETE: u32 = 2;
 pub enum Action {
     Pass,
     Handled,
+    Add,
+    Remove(usize),
     Report,
     Shortcut(usize),
     Exit,
@@ -155,7 +159,13 @@ impl Menu {
         let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
         (AppendMenuW(self.0, flags, id as H, wide.as_ptr()) != 0).then_some(())
     }
-    unsafe fn choose(hwnd: H, selected: usize, startup: Option<bool>) -> Option<i32> {
+    unsafe fn choose(
+        hwnd: H,
+        selected: usize,
+        startup: Option<bool>,
+        counts: &[usize],
+        verifying: bool,
+    ) -> Option<i32> {
         let mut point = [0; 2];
         if GetCursorPos(&mut point) == 0 {
             return None;
@@ -178,6 +188,32 @@ impl Menu {
                 if index == selected { 8 } else { 0 },
                 label,
             )?;
+        }
+        menu.append(0, 0x800, "")?;
+        if verifying {
+            menu.append(0, 1, "Verificando cuenta…")?;
+        } else {
+            if counts.len() < crate::sync::MAX_VISIBLE {
+                if startup == Some(true) {
+                    menu.append(
+                        0,
+                        1,
+                        "Desactiva el inicio con Windows para añadir otra cuenta",
+                    )?;
+                } else {
+                    menu.append(ADD, 0, "Añadir cuenta…")?;
+                }
+            }
+            if counts.len() > 1 {
+                for (i, count) in counts.iter().enumerate() {
+                    let label = if *count == 0 {
+                        format!("Retirar cuenta {}…", i + 1)
+                    } else {
+                        format!("Cuenta {} · retira primero sus cuadros", i + 1)
+                    };
+                    menu.append(REMOVE + i as i32, if *count == 0 { 0 } else { 1 }, &label)?;
+                }
+            }
         }
         menu.append(0, 0x800, "")?;
         menu.append(REPORT, 0, "Diagnóstico local")?;
@@ -260,7 +296,7 @@ impl Tray {
         }
         self.selected = index;
     }
-    pub unsafe fn handle(&mut self, msg: &Msg) -> Action {
+    pub unsafe fn handle(&mut self, msg: &Msg, counts: &[usize], verifying: bool) -> Action {
         if msg.0 != self.hwnd {
             return Action::Pass;
         }
@@ -281,8 +317,8 @@ impl Tray {
             0x205 if IsWindowEnabled(self.hwnd) == 0 => self.show(),
             0x205 => {
                 let enabled = self.startup.as_ref().and_then(|s| s.enabled().ok());
-                match Menu::choose(self.hwnd, self.selected, enabled) {
-                    Some(STARTUP) => {
+                match Menu::choose(self.hwnd, self.selected, enabled, counts, verifying) {
+                    Some(STARTUP) if !verifying => {
                         if let (Some(s), Some(on)) = (&self.startup, enabled) {
                             if s.toggle(on).is_err() {
                                 self.notify("startup");
@@ -293,6 +329,8 @@ impl Tray {
                     Some(HIDE) => {
                         self.hide();
                     }
+                    Some(ADD) => return Action::Add,
+                    Some(n) if n >= REMOVE => return Action::Remove((n - REMOVE) as usize),
                     Some(REPORT) => return Action::Report,
                     Some(EXIT) => return Action::Exit,
                     Some(cmd) if cmd >= SHORTCUT => {

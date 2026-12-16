@@ -35,23 +35,37 @@ fn validate_routes(profiles: &[Profile], desk: bool) -> Result<()> {
     let mut owners = HashSet::new();
     let mut n = 0;
     for p in profiles {
-        if (desk && p.owner.is_none())
-            || (profiles.len() > 1 && (p.owner.is_none() || p.home.is_none()))
-        {
+        if (desk || profiles.len() > 1) && p.owner.is_none() {
             return Err("perfiles sin identificar");
         }
-        if let Some(h) = &p.home {
-            if !h.is_absolute()
-                || !h.is_dir()
-                || !homes.insert(
-                    h.canonicalize()
-                        .map_err(|_| "directorio")?
-                        .to_string_lossy()
-                        .to_lowercase(),
-                )
-            {
-                return Err("directorios de cuenta no aislados");
+        // An unavailable saved directory must not prevent opening the other
+        // accounts. The worker checks live paths and aliases on every connect.
+        let home = match &p.home {
+            Some(h) if h.is_absolute() => {
+                if desk {
+                    Some(
+                        h.components()
+                            .collect::<PathBuf>()
+                            .to_str()
+                            .ok_or("directorio")?
+                            .to_lowercase(),
+                    )
+                } else if h.is_dir() {
+                    Some(
+                        h.canonicalize()
+                            .map_err(|_| "directorio")?
+                            .to_string_lossy()
+                            .to_lowercase(),
+                    )
+                } else {
+                    return Err("directorio de cuenta no disponible");
+                }
             }
+            None if desk || profiles.len() == 1 => None,
+            _ => return Err("directorio de cuenta no válido"),
+        };
+        if !homes.insert(home) {
+            return Err("directorios de cuenta no aislados");
         }
         if let Some(o) = &p.owner {
             if o.0.trim().is_empty() || o.1.trim().is_empty() || !owners.insert(o) {
@@ -292,6 +306,21 @@ mod tests {
         p.ids.clear();
         p.owner = None;
         assert!(validate_desk(&[p]).is_err());
+    }
+    #[test]
+    fn only_saved_desks_allow_default_alongside_offline_profile() {
+        let mut data = json!([
+            {"userId":"A","chatgptAccountId":"team","threads":["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"]},
+            {"userId":"B","chatgptAccountId":"team","threads":["bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"]}
+        ]);
+        assert!(desk_profiles(&data).is_err());
+        data[1]["home"] = json!(std::env::temp_dir());
+        assert!(desk_profiles(&data).is_ok());
+        assert!(parse_profiles(&data).is_err());
+        data[1]["home"] = json!(std::env::temp_dir().join("CodexKeep-missing-test"));
+        assert!(desk_profiles(&data).is_ok());
+        data[1]["home"] = json!("relative");
+        assert!(desk_profiles(&data).is_err());
     }
     #[test]
     fn duplicate_in_one_profile() {

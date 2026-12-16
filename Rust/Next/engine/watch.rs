@@ -74,6 +74,7 @@ fn spawn(
     index: usize,
     exe: PathBuf,
     mut profile: Profile,
+    homes: Vec<Option<PathBuf>>,
     tx: Sender<(usize, Update)>,
     mode: &str,
     hidden: std::collections::HashSet<String>,
@@ -97,6 +98,10 @@ fn spawn(
         loop {
             let result = (|| {
                 if rpc.is_none() {
+                    if writable {
+                        crate::accounts::check_home(profile.home.as_deref(), &homes)
+                            .map_err(|_| "sesión sin identificar")?;
+                    }
                     let mut reader = Reader::profile(&exe, profile.home.as_deref())?;
                     current.store(reader.pid(), Ordering::Relaxed);
                     reader.windows = windows.clone();
@@ -528,6 +533,12 @@ unsafe fn warn(hwnd: H, reason: &str) {
     MessageBoxW(hwnd, text.as_ptr(), std::ptr::null(), 48);
 }
 
+unsafe fn confirm_account(hwnd: H, body: &str) -> bool {
+    let title: Vec<_> = "CodexKeep · Cuentas".encode_utf16().chain([0]).collect();
+    let text: Vec<_> = body.encode_utf16().chain([0]).collect();
+    MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), 0x134) == 6
+}
+
 unsafe fn pump(
     hwnd: H,
     panels: &mut [Panel],
@@ -536,6 +547,7 @@ unsafe fn pump(
     workers: &[Worker],
     mut monitor: Option<crate::soak::Test>,
     mut desk: Option<&mut Desk>,
+    exe: &std::path::Path,
     startup: Option<crate::startup::Startup>,
 ) -> Result<String> {
     let mut msg = Msg::default();
@@ -557,12 +569,87 @@ unsafe fn pump(
         None
     };
     let mut exit_when_idle = false;
+    use crate::accounts::Change;
+    let mut verification: Option<Receiver<Result<Change>>> = None;
+    let mut counts = Vec::with_capacity(panels.len());
     while GetMessageW(&mut msg, 0, 0, 0) > 0 {
         if let Some(icon) = tray.as_mut() {
             if exit_when_idle && IsWindowVisible(hwnd) != 0 {
                 exit_when_idle = false;
             }
-            match icon.handle(&msg) {
+            let mut requested = None;
+            if poll_after_dispatch(hwnd, &msg) {
+                if let Some(rx) = &verification {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            verification = None;
+                            icon.show();
+                            match result {
+                                Ok(change) => requested = Some(change),
+                                Err(reason) => warn(hwnd, reason),
+                            }
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {}
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            verification = None;
+                            icon.show();
+                            warn(hwnd, "Se interrumpió la verificación de la cuenta.")
+                        }
+                    }
+                }
+            }
+            if counts.is_empty() || msg.1 >= 0x8000 {
+                counts.clear();
+                counts.resize(panels.len(), 0usize);
+                if let Some(d) = desk.as_ref() {
+                    for position in 0..d.visible_count() {
+                        if let Some(slot) = d.slot_at(position) {
+                            counts[d.routes[slot].0] += 1;
+                        }
+                    }
+                }
+            }
+            match icon.handle(&msg, &counts, verification.is_some()) {
+                crate::tray::Action::Add | crate::tray::Action::Remove(_)
+                    if verification.is_some() =>
+                {
+                    continue
+                }
+                crate::tray::Action::Add => {
+                    icon.show();
+                    exit_when_idle = false;
+                    if editor.is_some() || picker.is_some() || !checking.is_empty() {
+                        warn(
+                            hwnd,
+                            "Termina las operaciones abiertas antes de añadir una cuenta.",
+                        );
+                        continue;
+                    }
+                    let prompt="Selecciona una carpeta CODEX_HOME local de confianza con una sesión iniciada. Se consultará su identidad en Codex. ¿Continuar?";
+                    if !confirm_account(hwnd, prompt) {
+                        continue;
+                    }
+                    match crate::folder::choose(hwnd) {
+                        Ok(Some(path)) => {
+                            let existing = desk.as_ref().unwrap().profiles().clone();
+                            let cli = exe.to_owned();
+                            let (tx, rx) = mpsc::channel();
+                            verification = Some(rx);
+                            thread::spawn(move || {
+                                let result = crate::accounts::verify(&cli, &path, &existing)
+                                    .map(|owner| Change::Add(path, owner));
+                                let _ = tx.send(result);
+                            });
+                        }
+                        Ok(None) => {}
+                        Err(reason) => warn(hwnd, reason),
+                    }
+                    continue;
+                }
+                crate::tray::Action::Remove(index) => {
+                    icon.show();
+                    requested = Some(Change::Remove(index));
+                }
                 crate::tray::Action::Pass => {}
                 crate::tray::Action::Handled => continue,
                 crate::tray::Action::Report => {
@@ -596,6 +683,31 @@ unsafe fn pump(
                     PostMessageW(hwnd, 0x10, 0, 0);
                     continue;
                 }
+            }
+            if let Some(change) = requested {
+                exit_when_idle = false;
+                if editor.is_some() || picker.is_some() || !checking.is_empty() {
+                    warn(
+                        hwnd,
+                        "Termina las operaciones abiertas y vuelve a cambiar las cuentas.",
+                    );
+                    continue;
+                }
+                let question=match &change{
+                    Change::Add(path,_)=>format!("Perfil verificado en {}. ¿Añadir la cuenta {} y reiniciar CodexKeep?",path.display(),panels.len()+1),
+                    Change::Remove(i)=>format!("¿Retirar la cuenta {} de CodexKeep y reiniciar? Sus cuadros saldrán del historial de deshacer. Se conservarán los borradores, las notas y la sesión de Codex.",i+1)
+                };
+                if confirm_account(hwnd, &question) {
+                    match desk.as_mut().unwrap().save_accounts_for_restart(change) {
+                        Ok(()) => {
+                            drop(tray.take());
+                            native::destroy_matrix();
+                            return Ok("restart".into());
+                        }
+                        Err(reason) => warn(hwnd, reason),
+                    }
+                }
+                continue;
             }
         }
         if msg.0 != hwnd || msg.1 != UPDATE {
@@ -1220,6 +1332,7 @@ pub unsafe fn run(
     } else {
         None
     };
+    let homes: Vec<_> = profiles.iter().map(|p| p.home.clone()).collect();
     let workers = profiles
         .into_iter()
         .enumerate()
@@ -1229,6 +1342,7 @@ pub unsafe fn run(
                 i,
                 exe.clone(),
                 p,
+                homes.clone(),
                 tx.clone(),
                 mode,
                 desk.as_ref().map(|d| hidden(d, i)).unwrap_or_default(),
@@ -1244,6 +1358,7 @@ pub unsafe fn run(
         &workers,
         monitor,
         desk.as_mut(),
+        &exe,
         startup,
     );
     desk::activate(false);

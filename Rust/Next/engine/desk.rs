@@ -113,7 +113,9 @@ pub fn open(args: &[String]) -> Result<(PathBuf, Vec<Profile>, Desk)> {
                 config = json!([{"userId":user,"chatgptAccountId":workspace,"threads":config}]);
             }
             let profiles = sync::parse_profiles(&config)?;
+            let homes: Vec<_> = profiles.iter().map(|p| p.home.clone()).collect();
             for p in profiles {
+                crate::accounts::check_home(p.home.as_deref(), &homes)?;
                 let mut rpc =
                     crate::reader::Reader::profile(Path::new(&args[1]), p.home.as_deref())?;
                 if rpc.identity().ok() != p.owner
@@ -533,6 +535,50 @@ impl Desk {
     }
     fn key(&self, slot: usize) -> String {
         state_key(&self.data, &self.routes[slot])
+    }
+    pub fn profiles(&self) -> &Value {
+        &self.data["profiles"]
+    }
+    // Commit once, then close immediately. Live reader indices never change.
+    pub fn save_accounts_for_restart(&mut self, change: crate::accounts::Change) -> Result<()> {
+        self.flush()?;
+        let mut data = self.data.clone();
+        if let crate::accounts::Change::Remove(index) = &change {
+            let keep = |slot: usize| self.routes[slot].0 != *index;
+            if !self.order[..self.visible_count()].iter().copied().all(keep) {
+                return Err("Retira primero los cuadros de la cuenta.");
+            }
+            if self.routes.iter().any(|r| r.0 == *index) {
+                // Retire only this account's undo entries. Private state remains
+                // keyed by identity. Slots belonging to other readers shift left.
+                let remap = |slot: usize| (0..slot).filter(|&s| keep(s)).count();
+                let order: Vec<_> = self
+                    .order
+                    .iter()
+                    .copied()
+                    .filter(|&s| keep(s))
+                    .map(remap)
+                    .collect();
+                let hidden: Vec<_> = self
+                    .hidden
+                    .iter()
+                    .filter(|(s, _)| keep(*s))
+                    .enumerate()
+                    .map(|(i, &(s, p))| (remap(s), p.min(order.len() - i - 1)))
+                    .collect();
+                data["profiles"][*index]["threads"] = json!([]);
+                data["order"] = json!(order);
+                data["hidden"] = json!(hidden);
+            }
+        }
+        let next = crate::accounts::edit(&data, change)?;
+        let routes: Vec<_> = sync::desk_profiles(&next["profiles"])?
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, p)| p.ids.into_iter().map(move |id| (i, id)))
+            .collect();
+        removals(&next, &display_order(&next, routes.len())?, &routes)?;
+        self.store.save(&next)
     }
     pub fn shortcut(&self) -> usize {
         self.data["shortcut"].as_u64().unwrap_or(0) as usize
@@ -1861,6 +1907,52 @@ mod tests {
         assert_eq!(d.detail(0, Detail::Alias), Some(alias.as_str()));
         assert!(d.queued(0));
         assert_eq!(d.fields(0, false).0, "third");
+        cleanup(root, d);
+    }
+    #[test]
+    fn account_removal_keeps_neighbor_undo_and_both_drafts() {
+        use crate::accounts::Change;
+        let (root, mut d, req) = queued_fixture("account-hidden");
+        d.response(0, ID, &req.client, State::NotSent);
+        assert!(d.save_accounts_for_restart(Change::Remove(0)).is_err());
+        let key = d.key(0);
+        d.discard(1).unwrap();
+        d.discard(0).unwrap();
+        d.save_accounts_for_restart(Change::Remove(0)).unwrap();
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        assert!(d.data["state"][key]["draft"]
+            .as_str()
+            .unwrap()
+            .contains("first"));
+        d.observe(0, Some(recent()));
+        d.undo().unwrap();
+        assert_eq!(d.fields(0, false).0, "neighbor");
+        assert!(!d.can_undo());
+        cleanup(root, d);
+    }
+    #[test]
+    fn account_restart_keeps_drafts_and_does_not_replay_import() {
+        use crate::accounts::Change;
+        let (root, mut d, req) = queued_fixture("account-save");
+        let other = root.join("new");
+        fs::create_dir(&other).unwrap();
+        let add = || Change::Add(other.clone(), ("new".into(), "team".into()));
+        assert!(d.save_accounts_for_restart(add()).is_err());
+        d.response(0, ID, &req.client, State::NotSent);
+        d.draft(1, "saved before restart".into());
+        d.save_accounts_for_restart(add()).unwrap();
+        drop(d);
+        let (profiles, mut d) = Desk::load(&root, None).unwrap();
+        assert_eq!(profiles.len(), 3);
+        assert!(profiles[2].ids.is_empty());
+        d.observe(1, Some(recent()));
+        assert_eq!(d.fields(1, false).0, "saved before restart");
+        d.save_accounts_for_restart(Change::Remove(2)).unwrap();
+        drop(d);
+        let (profiles, d) = Desk::load(&root, None).unwrap();
+        assert_eq!(profiles.len(), 2);
+        fs::remove_dir(other).unwrap();
         cleanup(root, d);
     }
     #[test]

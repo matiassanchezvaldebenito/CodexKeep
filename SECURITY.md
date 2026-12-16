@@ -22,7 +22,7 @@ Las imágenes pegadas se conservan como archivos cifrados con DPAPI en `%LOCALAP
 
 ## Cuentas y envíos
 
-Los perfiles personalizados requieren directorios separados. CodexKeep asigna `CODEX_HOME` al proceso correspondiente y [comprueba la identidad](Rust/Next/engine/sync.rs) durante la lectura y [antes del envío](Rust/Next/engine/outbox.rs). Los perfiles comparten la identidad de Windows y el archivo cifrado. Para aislar a personas distintas, usa cuentas de Windows separadas.
+Elige solo directorios de confianza. Al verificar una cuenta, CodexKeep inicia el servidor de Codex con el perfil seleccionado, cuya configuración se aplica al proceso. La aplicación contrasta la identidad dos veces antes de ofrecer el alta. Los perfiles personalizados requieren directorios separados. CodexKeep asigna `CODEX_HOME` al proceso correspondiente y [comprueba la identidad](Rust/Next/engine/sync.rs) durante la lectura y [antes del envío](Rust/Next/engine/outbox.rs). Los perfiles comparten la identidad de Windows y el archivo cifrado. Para aislar a personas distintas, usa cuentas de Windows separadas.
 
 En el modo `--keep`, pulsar Enter puede consumir cuota y ejecutar herramientas con los permisos de Codex. Verifica el hilo, la cuenta y el proyecto. Para explorar la interfaz sin envíos usa `--demo` o `--demo-multi`.
 

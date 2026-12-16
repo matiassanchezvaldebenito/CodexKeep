@@ -53,6 +53,8 @@ Al solicitar el retiro, la instrucción adicional que esperaba en CodexKeep vuel
 
 ## Títulos locales y notas privadas
 
+La [gestión de cuentas](../Rust/Next/engine/accounts.rs) verifica un perfil nuevo fuera del hilo de interfaz. El cambio se confirma sobre el estado actual del espacio cifrado. Los lectores anteriores se cierran antes de reiniciar la aplicación, sin volver a ejecutar la importación inicial. La clave de cada borrador incluye usuario, espacio de trabajo e hilo y se mantiene aunque cambie el número de cuenta.
+
 Los [editores Win32](../Rust/Next/engine/details.rs) utilizan [recursos de diálogo](../Rust/Next/engine/details.rc) compilados con el SDK de Windows. El bucle principal sigue procesando las actualizaciones de las cuentas mientras el usuario edita. Si se detecta otra identidad, se cierra el editor del perfil afectado.
 
 Al guardar, el título y la nota se asocian al usuario, el espacio de trabajo y el hilo en el mismo archivo cifrado. La vista de conversación recibe el título y un indicador de existencia de la nota. El texto de la nota se muestra solo al abrir su editor. Ambos campos quedan fuera de los parámetros de envío a Codex.

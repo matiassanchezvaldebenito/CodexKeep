@@ -42,6 +42,14 @@ Si cierras durante un envío, la aplicación puede permanecer en la bandeja hast
 
 **Iniciar con Windows** aparece para una única cuenta predeterminada, sin `CODEX_HOME` personalizado, si ambas rutas son locales y compatibles. Al activarlo se guardan las dos rutas de ejecutables en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` bajo `CodexKeepNative`. Desactívalo antes de mover la aplicación o cambiar la ruta de Codex. Si la entrada apunta a otra instalación, el menú la omite.
 
+### Administrar cuentas
+
+Desde el menú de la bandeja, selecciona **Añadir cuenta…** y elige una carpeta local de confianza que ya funcione como `CODEX_HOME` con sesión iniciada. Si activaste el inicio con Windows, desactívalo antes de añadir otra cuenta. CodexKeep verifica la identidad, muestra la carpeta y solicita confirmación para guardar y reiniciar. Una cuenta nueva empieza sin cuadros.
+
+Se admiten hasta seis perfiles y seis cuadros visibles en total. Con una cuenta, la cuota aparece en la cabecera. Con varias, cada cuadro muestra la cuota de su cuenta. Si una carpeta deja de estar disponible, se interrumpe la lectura de ese perfil hasta recuperar el acceso.
+
+Para retirar una cuenta, cierra primero sus cuadros y elige **Retirar cuenta** en la bandeja. El reinicio quita esos cuadros de la lista de deshacer. Los borradores y las notas se conservan cifrados para la misma identidad y el mismo hilo. La sesión de Codex sigue abierta. Debe quedar al menos una cuenta y no puede haber envíos pendientes de resolución.
+
 ### Importación inicial opcional
 
 Para abrir un conjunto predefinido en la primera ejecución, prepara un archivo JSON privado fuera del repositorio con un arreglo de uno a seis identificadores de hilos dedicados a ensayos. Para varias cuentas, usa en su lugar el arreglo de perfiles descrito al final. El archivo no debe contener contraseñas ni tokens. La importación verifica la identidad y la existencia de los hilos. Los identificadores del archivo de entrada siguen siendo privados y la aplicación no modifica ese archivo.
@@ -104,7 +112,7 @@ Los cambios de borrador se guardan cada 300 ms si hay cambios y al cerrar normal
 
 La instrucción adicional solo se libera si el último turno coincide con el pendiente y está completado. Una interrupción provisional sin fecha de término mantiene la espera. Tras reiniciar, perder conexión o detectar un fallo, la aplicación devuelve la instrucción al borrador por delante del texto que estabas escribiendo. No cambia de cuenta para enviarla.
 
-Quedan pendientes la administración de perfiles desde la interfaz, el modo directo y la interrupción de turnos activos. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
+Quedan pendientes el modo directo y la interrupción de turnos activos. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
 
 La comprobación opcional --check-live requiere dos argumentos adicionales, la ruta absoluta de codex.exe y la de un archivo privado con seis identificadores de hilos de ensayo distintos, uno por línea. Solo realiza una consulta de cuota y lee hasta cuatro turnos recientes por hilo. Ejecuta desde una carpeta de prueba. check.log contiene contadores y estado de la comprobación. No incluir el archivo de identificadores en Git.
 

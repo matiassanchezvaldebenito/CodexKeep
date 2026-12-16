@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod accounts;
 mod attachments;
 mod branches;
 mod catalog;
@@ -195,7 +196,16 @@ unsafe fn display(accounts: &[Account], panes: &[(usize, Messages)], check: bool
 fn run(args: &[String]) -> Result<String> {
     if args.first().is_some_and(|s| s == "--keep") {
         let (exe, profiles, desk) = desk::open(args)?;
-        return unsafe { watch::run(exe, profiles, "--keep", Some(desk)) };
+        let result = unsafe { watch::run(exe.clone(), profiles, "--keep", Some(desk)) }?;
+        if result == "restart" {
+            let fail = "Cuentas guardadas. Vuelve a abrir CodexKeep sin importar datos.";
+            std::process::Command::new(env::current_exe().map_err(|_| fail)?)
+                .arg("--keep")
+                .arg(exe)
+                .spawn()
+                .map_err(|_| fail)?;
+        }
+        return Ok(String::new());
     }
     if let [flag, exe, path] = args {
         if matches!(
