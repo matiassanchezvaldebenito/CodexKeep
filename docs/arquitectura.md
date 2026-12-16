@@ -45,6 +45,12 @@ El [almacenamiento](../Rust/Next/engine/vault.rs) cifra el estado con DPAPI para
 
 La comparación incluye el orden de los adjuntos y sus rutas. Si Codex convierte una imagen local y omite el identificador, el cliente conserva el envío para revisión. Cada solicitud en espera pertenece a la sesión que la originó. Una desconexión invalida las solicitudes que todavía no se habían enviado.
 
+## Retiro de mensajes en espera
+
+El [control de la cola](../Rust/Next/engine/withdraw.rs) recorre hasta ocho páginas y exige una respuesta completa sin filas ambiguas. Contrasta el identificador generado por el cliente con el de la entrada de Codex cuando está disponible. Revisa los cuatro turnos más recientes y vuelve a comprobar la identidad antes de solicitar el retiro. Solo una confirmación positiva de Codex permite devolver el mensaje automáticamente al borrador. El cliente no reintenta una eliminación incierta.
+
+Al solicitar el retiro, la instrucción adicional que esperaba en CodexKeep vuelve al borrador. La recuperación manual requiere comprobar antes la conversación, ya que Codex puede omitir identificadores en el historial.
+
 ## Títulos locales y notas privadas
 
 Los [editores Win32](../Rust/Next/engine/details.rs) utilizan [recursos de diálogo](../Rust/Next/engine/details.rc) compilados con el SDK de Windows. El bucle principal sigue procesando las actualizaciones de las cuentas mientras el usuario edita. Si se detecta otra identidad, se cierra el editor del perfil afectado.

@@ -183,6 +183,7 @@ pub struct Request {
 }
 pub enum Command {
     Submit(u64, Request),
+    CheckQueue(u64, crate::withdraw::Target, bool),
     Open(String),
     More(String),
     SetThreads(Vec<String>, std::collections::HashSet<String>),
@@ -192,10 +193,10 @@ pub enum Command {
     Create(u64, u64, std::path::PathBuf),
     Stop,
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum State {
     NotSent,
-    Accepted,
+    Accepted(String),
     Uncertain,
     WrongOwner,
 }
@@ -260,11 +261,15 @@ impl Request {
             }
         }
         match rpc.enqueue(params) {
-            Ok(v) if v["queuedSubmission"]["id"].is_string() => {
+            Ok(v)
+                if v["queuedSubmission"]["id"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()) =>
+            {
                 if rpc.still_queued(&self.thread, &self.client) {
                     open_desktop(profile, &self.thread, rpc);
                 }
-                State::Accepted
+                State::Accepted(v["queuedSubmission"]["id"].as_str().unwrap().into())
             }
             _ => State::Uncertain,
         }

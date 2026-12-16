@@ -181,6 +181,14 @@ impl Reader {
             _ => Err("consulta no permitida"),
         }
     }
+    pub(crate) fn withdrawal_call(&mut self, method: &str, params: Value) -> Result<Value> {
+        match method {
+            "thread/read" | "thread/queue/list" | "thread/queue/delete" | "thread/turns/list" => {
+                self.call(method, params)
+            }
+            _ => Err("operación de cola no permitida"),
+        }
+    }
     pub(crate) fn creation_call(&mut self, method: &str, params: Value) -> Result<Value> {
         match method {
             "thread/start" | "thread/name/set" | "thread/unsubscribe" | "thread/loaded/list"

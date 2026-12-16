@@ -36,6 +36,12 @@ Pulsa el clip, arrastra archivos sobre un cuadro o pega una imagen o una selecci
 
 Enter envía el mensaje y sus adjuntos y Mayús + Enter inserta una línea. El turno puede consumir cuota y ejecutar herramientas en Codex. Cada cuadro admite un envío pendiente y una instrucción adicional en cola. Mientras se procesa el primero, escribe el segundo y pulsa Enter. Puedes seguir escribiendo otro borrador. Para retirar el segundo antes de su envío usa Recuperar mensaje en cola. La cola de Desktop necesita que la cuenta correspondiente esté activa. En el perfil predeterminado, si el mensaje permanece en cola, CodexKeep intenta abrir el mismo hilo en Desktop. Para perfiles con directorio propio no se abre el enlace global de Windows porque ese enlace no permite seleccionar la cuenta. Abre el hilo desde la sesión correspondiente.
 
+### Revisar o retirar un envío
+
+Para recuperar la instrucción que todavía espera en CodexKeep, usa **Recuperar mensaje en cola**. Para retirar un mensaje que ya se envió a la cola de Codex, abre **Retirar de la cola de Codex…** y confirma. El cliente consulta la cuenta, el hilo y los identificadores del envío antes de solicitar el retiro. Si el turno ya empezó, detenlo desde Codex.
+
+**Revisar envío** consulta la cola sin modificarla. Si el mensaje sigue allí, no se puede recuperar como borrador hasta retirarlo. Si ya no figura en la cola, comprueba el historial antes de confirmar la recuperación manual. Un mensaje ausente de la cola puede haberse ejecutado. Recuperarlo no lo vuelve a enviar.
+
 ## Orden de los cuadros
 
 En el modo interactivo, arrastra el encabezado de un cuadro y suéltalo sobre otro para moverlo a esa posición. Al volver a abrir CodexKeep se conserva el orden. Cada hilo mantiene su cuenta, historial, borrador, nota y cola. Si no se puede guardar el cambio, la distribución anterior se conserva.
@@ -68,7 +74,7 @@ Los cambios de borrador se guardan cada 300 ms si hay cambios y al cerrar normal
 
 La instrucción adicional solo se libera si el último turno coincide con el pendiente y está completado. Una interrupción provisional sin fecha de término mantiene la espera. Tras reiniciar, perder conexión o detectar un fallo, la aplicación devuelve la instrucción al borrador por delante del texto que estabas escribiendo. No cambia de cuenta para enviarla.
 
-Quedan pendientes la administración de perfiles desde la interfaz, el modo directo, la cancelación y la bandeja del sistema. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
+Quedan pendientes la administración de perfiles desde la interfaz, el modo directo, la interrupción de turnos activos y la bandeja del sistema. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
 
 La comprobación opcional --check-live requiere dos argumentos adicionales, la ruta absoluta de codex.exe y la de un archivo privado con seis identificadores de hilos de ensayo distintos, uno por línea. Solo realiza una consulta de cuota y lee hasta cuatro turnos recientes por hilo. Ejecuta desde una carpeta de prueba. check.log contiene contadores y estado de la comprobación. No incluir el archivo de identificadores en Git.
 

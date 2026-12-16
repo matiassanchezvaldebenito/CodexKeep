@@ -32,6 +32,7 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
                 | "cancelNext"
                 | "more"
                 | "resolve"
+                | "withdraw"
                 | "open"
                 | "move"
                 | "add"
@@ -724,6 +725,30 @@ impl Desk {
         item["draft"] = json!("");
         self.commit(&key, item)
     }
+    pub fn target(&self, slot: usize) -> Option<crate::withdraw::Target> {
+        if !self.enabled(slot) {
+            return None;
+        }
+        let pending = &self.data["state"][self.key(slot)]["pending"];
+        Some(crate::withdraw::Target {
+            client: pending["client"].as_str()?.to_owned(),
+            thread: self.routes[slot].1.clone(),
+            queued: pending["queueId"].as_str().map(str::to_owned),
+        })
+    }
+    pub fn pause_for_review(&mut self, slot: usize) -> Result<()> {
+        if self.target(slot).is_none() {
+            return Err("El envío ya no está pendiente.");
+        }
+        if self.uncertain(slot) {
+            return Ok(());
+        }
+        let key = self.key(slot);
+        let mut item = self.data["state"][&key].clone();
+        item["pending"]["hold"] = json!(true);
+        restore_queue(&mut item);
+        self.commit(&key, item)
+    }
     pub fn recover_pending(&mut self, slot: usize) -> Result<()> {
         if !self.uncertain(slot) {
             return Err("Sin pendiente para revisar");
@@ -836,7 +861,10 @@ impl Desk {
             return;
         }
         match status {
-            State::Accepted => item["pending"]["accepted"] = json!(true),
+            State::Accepted(queue_id) => {
+                item["pending"]["accepted"] = json!(true);
+                item["pending"]["queueId"] = json!(queue_id);
+            }
             State::Uncertain => {
                 item["pending"]["hold"] = json!(true);
                 restore_queue(item);
@@ -1274,7 +1302,7 @@ mod tests {
         let (root, mut d, files) = attachment_fixture("files-review");
         d.attach(0, &files[..1]).unwrap();
         let req = d.prepare(0, "").unwrap();
-        d.response(0, ID, &req.client, State::Accepted);
+        d.response(0, ID, &req.client, State::Accepted("queue-1".into()));
         d.attach(0, &files[1..2]).unwrap();
         d.queue(0, "").unwrap();
         let rows = outbox::turns(
@@ -1324,9 +1352,29 @@ mod tests {
         cleanup(root, d)
     }
     #[test]
+    fn withdrawal_keeps_the_exact_submission_across_restart() {
+        let (root, mut d, req) = queued_fixture("withdraw");
+        d.response(0, ID, &req.client, State::Accepted("queue-1".into()));
+        let target = d.target(0).unwrap();
+        assert_eq!(target.queued.as_deref(), Some("queue-1"));
+        assert_eq!(target.client, req.client);
+        d.pause_for_review(0).unwrap();
+        assert!(!d.queued(0));
+        assert!(d.prepare_queued(0).is_err());
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        assert!(d.target(0).is_none());
+        d.observe(0, Some(recent()));
+        assert_eq!(d.target(0), Some(target));
+        d.recover_pending(0).unwrap();
+        assert!(d.target(0).is_none());
+        assert_eq!(d.fields(0, false).0, "first\r\n\r\nsecond\r\n\r\nthird");
+        cleanup(root, d)
+    }
+    #[test]
     fn queue_promoted_once_after_receipt() {
         let (root, mut d, req) = queued_fixture("promote");
-        d.response(0, ID, &req.client, State::Accepted);
+        d.response(0, ID, &req.client, State::Accepted("queue-1".into()));
         assert!(d.prepare_queued(0).is_err());
         delivered(&mut d, &req);
         assert!(d.prepare(0, "third").is_err());
@@ -1373,7 +1421,7 @@ mod tests {
         assert!(d.uncertain(0));
         d.recover_pending(0).unwrap();
         assert!(d.recover_pending(0).is_err());
-        d.response(0, ID, &req.client, State::Accepted);
+        d.response(0, ID, &req.client, State::Accepted("queue-1".into()));
         assert_eq!(d.fields(0, false).0, "first\r\n\r\nsecond\r\n\r\nthird");
         assert!(!d.fields(0, false).2);
         assert_eq!(d.fields(1, false).0, "neighbor");

@@ -19,6 +19,7 @@ mod soak;
 mod sync;
 mod vault;
 mod watch;
+mod withdraw;
 use limits::Account;
 use native::win::*;
 use reader::Result;

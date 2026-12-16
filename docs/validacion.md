@@ -8,10 +8,11 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 
 | Variante | Escenario | Resultado observado | Alcance |
 | --- | --- | --- | --- |
-| Nativa | Pruebas locales con Cargo | 84 aprobadas y dos pruebas de integración opcionales | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
+| Nativa | Pruebas locales con Cargo | 92 aprobadas y tres pruebas de integración opcionales | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
 | Nativa | Selección de conversaciones | El selector Win32 encontró un hilo de ensayo por carpeta y verificó la misma conversación al seleccionarla. | Una cuenta real, sin envíos. La búsqueda por proyecto, los cambios de cuenta y las respuestas tardías se verificaron con datos simulados. |
 | Nativa | Creación en carpeta | Se verificaron las opciones del diálogo de Windows sin mostrarlo y la protección frente a una segunda solicitud. | Las respuestas de Codex, el cambio de cuenta y los fallos de escritura se simularon. Falta comprobar la creación persistente y la reapertura en una sesión de ensayo aislada. |
 | Nativa | Repositorios por cuadro | La rama detectada desde la raíz de un repositorio real y desde una subcarpeta coincidió con `git branch --show-current`. | Se probaron con datos locales el cambio de cuenta, la persistencia de carpetas y los avisos por copia compartida. Los casos de worktree, submódulo y HEAD separado usan metadatos sintéticos. |
+| Nativa | Revisión de la cola | Se consultaron la cola y los últimos turnos de un hilo de ensayo con un identificador ficticio ausente. | La consulta real fue de solo lectura. El retiro, las respuestas incompletas y los cambios de cuenta se probaron con respuestas simuladas. |
 | Nativa | Adjuntos | Se comprobó el clic en el clip, la selección múltiple configurada en Windows, la recuperación de rutas y la conversión de un mapa de bits sintético a PNG cifrado. Alterar o intercambiar los archivos cifrados impidió su lectura. | Las pruebas no modifican el portapapeles del usuario. Faltan el recorrido manual de pegado y arrastre y la entrega real de adjuntos en un perfil de ensayo. |
 | Nativa | Retirar y deshacer | En Win32 se retiraron los dos cuadros de ensayo y se restauraron desde la ventana vacía. Se comprobó la recuperación tras reiniciar con perfiles sintéticos. | Un lector simulado verificó que se omite el historial retirado. También se probaron envíos pendientes, un registro de retiros inválido y fallos de escritura. |
 | Nativa | Arrastre y reapertura | Al mover un cuadro se conservaron el historial y el borrador del hilo. El editor reasignado quedó sin acciones de deshacer del hilo anterior. | Se simularon eventos de ratón en una ventana Win32. Una prueba separada verificó el destino de los envíos y el orden tras reiniciar con dos perfiles sintéticos que comparten un identificador de hilo. |
@@ -55,6 +56,8 @@ La [verificación](../Rust/Next/Host/Verify.cs) debe terminar con `FIN` y códig
 
 En una consola de desarrollo de Visual Studio con Rust y el SDK de Windows, configura `KEEP_TEST_CODEX` con la ruta absoluta de `codex.exe` y `KEEP_TEST_THREAD` con el identificador de un hilo de ensayo reciente e inactivo en una carpeta dedicada. Desde `Rust/Next/engine`, ejecuta `cargo test --locked select_verified_test_thread_by_directory -- --ignored`. La prueba abre el selector fuera de pantalla, busca por carpeta y comprueba el hilo seleccionado con otra lectura. No inicia turnos. Los valores de estas variables son privados.
 
+Con las mismas variables y el mismo hilo de ensayo, ejecuta `cargo test --locked inspect_test_queue_without_changes -- --ignored` para comprobar la lectura de la cola y el historial. Esta prueba no envía ni retira mensajes.
+
 ## Prueba opcional de creación de un chat de ensayo
 
 Esta prueba opcional deja un chat vacío persistente y una carpeta temporal. Usa exclusivamente un perfil independiente de ensayo con sesión iniciada. Configura `KEEP_TEST_HOME` con la ruta absoluta de ese perfil, `KEEP_TEST_CODEX` con la ruta del ejecutable y `KEEP_TEST_CREATE` con el valor `1`. Desde `Rust/Next/engine`, ejecuta `cargo test --locked create_empty_test_chat -- --ignored`. El ensayo crea un chat, cierra el lector y verifica con otro proceso que conserva el título y sigue sin mensajes. Elimina las variables de ensayo de la consola al terminar.
@@ -71,4 +74,4 @@ La prueba prolongada excluye suspensiones, intervalos excesivos, minimización y
 
 ## Criterios pendientes
 
-Antes de sustituir la referencia, falta verificar dos cuentas reales, comprobar los turnos en ambas ventanas en los dos sentidos y repetir el ensayo prolongado con el motor nativo. Quedan por validar los adjuntos en una sesión de ensayo y por completar el modo directo, la cancelación y la bandeja del sistema.
+Antes de sustituir la referencia, falta verificar dos cuentas reales, comprobar los turnos en ambas ventanas en los dos sentidos y repetir el ensayo prolongado con el motor nativo. Quedan por validar los adjuntos en una sesión de ensayo y por completar el modo directo, la interrupción de turnos activos y la bandeja del sistema.

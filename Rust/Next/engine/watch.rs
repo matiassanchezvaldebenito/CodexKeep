@@ -31,6 +31,7 @@ enum Update {
     Ready(Snapshot),
     Read(Snapshot, History, std::collections::HashSet<String>),
     Sent(String, String, State),
+    Checked(crate::withdraw::Target, crate::withdraw::Outcome),
     Matches(u64, Result<Vec<Chat>>),
     Selected(u64, Result<Chat>),
     Metadata(Chat),
@@ -58,8 +59,8 @@ fn queued_dispatch_cannot_cross_a_disconnect() {
         State::NotSent
     ));
     assert!(matches!(
-        dispatch(3, 3, || State::Accepted),
-        State::Accepted
+        dispatch(3, 3, || State::Accepted("queue".into())),
+        State::Accepted(_)
     ));
 }
 
@@ -147,6 +148,21 @@ fn spawn(
                 Duration::from_secs((3u64 << failures).min(30))
             };
             match rx.recv_timeout(delay) {
+                Ok(Command::CheckQueue(epoch, target, delete)) if writable => {
+                    let result = if epoch == identity_epoch {
+                        rpc.as_mut()
+                            .map_or(crate::withdraw::Outcome::Uncertain, |r| {
+                                crate::withdraw::check(r, &profile, &target, delete)
+                            })
+                    } else {
+                        crate::withdraw::Outcome::Uncertain
+                    };
+                    if tx.send((index, Update::Checked(target, result))).is_err()
+                        || unsafe { PostMessageW(hwnd, UPDATE, 0, 0) } == 0
+                    {
+                        break;
+                    }
+                }
                 Ok(Command::Submit(observed_epoch, req)) if writable => {
                     let state = dispatch(observed_epoch, identity_epoch, || {
                         rpc.as_mut()
@@ -267,6 +283,7 @@ impl Panel {
     fn apply(&mut self, update: Update) {
         match update {
             Update::Sent(_, _, _)
+            | Update::Checked(..)
             | Update::Matches(..)
             | Update::Selected(..)
             | Update::Metadata(_) => {}
@@ -382,6 +399,7 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
             if d.detail(slot, Detail::Note).is_some_and(|v| !v.is_empty()) {
                 fields[5] = "1".into();
             }
+            fields[16] = "desktopQueue".into();
             fields[15] = crate::clean(&crate::attachments::names(&d.files(slot)));
             fields[4] = crate::clean(draft);
             fields[6] = u8::from(pending && !d.uncertain(slot)).to_string();
@@ -477,6 +495,20 @@ fn only_the_draft_timer_recovers_missed_notifications() {
     assert!(!poll_after_dispatch(123, &msg));
 }
 
+unsafe fn ask(hwnd: H, body: &str, can_cancel: bool) -> i32 {
+    let title = "CodexKeep · Revisar envío"
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<_>>();
+    let body = body.encode_utf16().chain([0]).collect::<Vec<_>>();
+    MessageBoxW(
+        hwnd,
+        body.as_ptr(),
+        title.as_ptr(),
+        if can_cancel { 0x233 } else { 0x134 },
+    )
+}
+
 unsafe fn warn(hwnd: H, reason: &str) {
     let text = reason.encode_utf16().chain([0]).collect::<Vec<_>>();
     MessageBoxW(hwnd, text.as_ptr(), std::ptr::null(), 48);
@@ -503,6 +535,7 @@ unsafe fn pump(
     let mut requested_metadata = std::collections::HashSet::new();
     let mut retry_metadata = std::time::Instant::now();
     let mut identity_epochs = vec![0u64; workers.len()];
+    let mut checking = std::collections::HashSet::new();
     while GetMessageW(&mut msg, 0, 0, 0) > 0 {
         if msg.0 != hwnd || msg.1 != UPDATE {
             if let Some(window) = picker.as_mut() {
@@ -697,22 +730,46 @@ unsafe fn pump(
                             }
                             repaint = true;
                         }
-                        "resolve" if d.uncertain(index) => {
-                            let body="El mensaje puede haber llegado. Comprueba el hilo antes de volver a enviarlo.\n\nSi ya lo revisaste, puedes recuperar el texto y los adjuntos en el borrador sin enviarlos.\n\n¿Recuperar el mensaje y sus adjuntos? Elige No para abrir el hilo en Codex.\0".encode_utf16().collect::<Vec<_>>();
-                            let title = "CodexKeep · Revisar envío\0"
-                                .encode_utf16()
-                                .collect::<Vec<_>>();
-                            match MessageBoxW(hwnd, body.as_ptr(), title.as_ptr(), 0x233) {
-                                6 => {
-                                    let _ = d.recover_pending(index);
-                                    repaint = true;
-                                }
-                                7 => {
-                                    let (i, id) = &d.routes[index];
-                                    let _ = workers[*i].commands.send(Command::Open(id.clone()));
-                                }
-                                _ => {}
+                        "withdraw" | "resolve" if d.enabled(index) => {
+                            let delete = action == "withdraw";
+                            if !delete && !d.uncertain(index) {
+                                continue;
                             }
+                            let Some(target) = d.target(index) else {
+                                continue;
+                            };
+                            if delete && target.queued.is_none() && !d.uncertain(index) {
+                                warn(
+                                    hwnd,
+                                    "Espera la confirmación de Codex antes de retirar el mensaje.",
+                                );
+                                continue;
+                            }
+                            let owner = d.routes[index].0;
+                            let key = (owner, target.client.clone());
+                            if checking.contains(&key) {
+                                continue;
+                            }
+                            let question = concat!(
+                                "¿Retirar este mensaje de la cola de Codex? ",
+                                "Si el turno ya empezó, deberás detenerlo en Codex. ",
+                                "La instrucción adicional volverá al borrador."
+                            );
+                            if delete && ask(hwnd, question, false) != 6 {
+                                continue;
+                            }
+                            if let Err(reason) = d.pause_for_review(index) {
+                                warn(hwnd, reason);
+                            } else if workers[owner]
+                                .commands
+                                .send(Command::CheckQueue(identity_epochs[owner], target, delete))
+                                .is_ok()
+                            {
+                                checking.insert(key);
+                            } else {
+                                warn(hwnd, "No se pudo consultar la cola de Codex.");
+                            }
+                            repaint = true;
                         }
                         "more" if d.enabled(index) => {
                             let (i, id) = &d.routes[index];
@@ -781,6 +838,57 @@ unsafe fn pump(
             continue;
         };
         let update = match update {
+            Update::Checked(target, outcome) => {
+                use crate::withdraw::Outcome;
+                checking.remove(&(i, target.client.clone()));
+                let Some(d) = desk.as_deref_mut() else {
+                    continue;
+                };
+                let Some(slot) = d
+                    .routes
+                    .iter()
+                    .position(|(owner, id)| *owner == i && id == &target.thread)
+                else {
+                    continue;
+                };
+                if d.target(slot).as_ref() != Some(&target) || !d.uncertain(slot) {
+                    continue;
+                }
+                let recover = match outcome {
+                    Outcome::Removed => true,
+                    Outcome::Queued => {
+                        warn(hwnd,"El mensaje sigue en la cola de Codex. Puedes retirarlo desde el menú del cuadro.");
+                        false
+                    }
+                    Outcome::Uncertain => {
+                        warn(hwnd,"No se pudo confirmar el estado del mensaje. Revisa el hilo y la cola en Codex.");
+                        false
+                    }
+                    Outcome::Absent => {
+                        let question=concat!(
+                            "El mensaje no aparece en la cola. Puede haberse ejecutado.\n\n",
+                            "Comprueba el hilo en Codex antes de recuperar el mensaje y sus adjuntos. ",
+                            "Si ya lo revisaste, ¿quieres recuperarlos en el borrador sin enviarlos?\n\n",
+                            "Elige No para intentar abrir el hilo en Codex."
+                        );
+                        match ask(hwnd, question, true) {
+                            6 => true,
+                            7 => {
+                                let _ = workers[i].commands.send(Command::Open(target.thread));
+                                false
+                            }
+                            _ => false,
+                        }
+                    }
+                };
+                if recover {
+                    if let Err(e) = d.recover_pending(slot) {
+                        warn(hwnd, e);
+                    }
+                    paint(hwnd, panels, Some(d))?;
+                }
+                continue;
+            }
             Update::Matches(request, result) => {
                 if request == ticket && i == picker_owner {
                     if let Some(window) = picker.as_mut() {
@@ -873,7 +981,7 @@ unsafe fn pump(
                     requested_metadata.retain(|route| route.0 != i);
                     d.observe(i, None)
                 }
-                Update::Sent(id, client, state) => d.response(i, id, client, *state),
+                Update::Sent(id, client, state) => d.response(i, id, client, state.clone()),
                 _ => {}
             }
             if matches!(
