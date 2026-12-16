@@ -1884,3 +1884,128 @@ fn add_to_earlier_profile_preserves_neighbor_and_routes_reads() {
         fs::remove_dir(dir).unwrap()
     }
 }
+
+#[test]
+fn six_native_controls_route_partial_and_confirmed_replies_after_reorder() {
+    use serde_json::json;
+    use std::{env, fs};
+    let root = env::temp_dir().join(format!("CodexKeep-routing-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = Vec::new();
+    let mut panels = Vec::new();
+    // The same thread identifier deliberately appears in every profile.
+    let id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    for i in 0..6 {
+        let home = root.join(i.to_string());
+        fs::create_dir(&home).unwrap();
+        let alias = format!("account-{i}");
+        config.push(json!({"userId":alias,"chatgptAccountId":"team","home":home,"threads":[id]}));
+        panels.push(Panel {
+            account: Account {
+                alias,
+                quota: "70%".into(),
+            },
+            chats: vec![(id.into(), vec![])],
+            status: "ok",
+        });
+    }
+    let (_, mut d) = Desk::load(&root, Some(json!(config))).unwrap();
+    for i in 0..6 {
+        d.observe(i, Some(History::from([(id.to_owned(), vec![])])));
+        d.toggle_direct(i).unwrap();
+        d.draft(i, format!("message-{i}"));
+    }
+    unsafe {
+        let hwnd = native::create_matrix(receive, 1);
+        desk::activate(true);
+        paint(hwnd, &panels, Some(&d)).unwrap();
+        let mut senders = Vec::new();
+        let mut clients = std::collections::HashSet::new();
+        for i in 0..6 {
+            let x = native::inspect_matrix(i, 2) - 15;
+            let y = native::inspect_matrix(i, 3) - 18;
+            for _ in 0..2 {
+                SendMessageW(hwnd, 0x201, 1, (x | (y << 16)) as H);
+                SendMessageW(hwnd, 0x202, 0, (x | (y << 16)) as H);
+            }
+            let actions = desk::actions();
+            assert_eq!(actions.len(), 2);
+            let (action, position, text) = &actions[0];
+            assert_eq!((action.as_str(), *position), ("send", i));
+            let slot = d.slot_at(*position).unwrap();
+            let req = d.prepare(slot, text).unwrap();
+            assert_eq!(req.owner.0, format!("account-{i}"));
+            assert_eq!(req.text, format!("message-{i}"));
+            assert!(req.direct && clients.insert(req.client.clone()));
+            assert!(d.prepare(slot, &actions[1].2).is_err());
+            let turn = format!("turn-{i}");
+            d.response(i, id, &req.client, State::Started(turn.clone()));
+            let pipe = crate::stream::Stream::default();
+            d.streams.insert(
+                req.client.clone(),
+                crate::stream::Live::new(id.into(), turn.clone(), pipe.clone()),
+            );
+            senders.push((pipe, turn, req.client));
+            d.draft(slot, format!("next-{i}"));
+        }
+        d.move_card(5, 0).unwrap();
+        for part in ["partial", " complete"] {
+            for (i, (pipe, turn, _)) in senders.iter().enumerate().rev() {
+                pipe.ingest(&json!({"method":"item/agentMessage/delta","params":{"threadId":id,"turnId":turn,"itemId":"agent","delta":format!("{part}-{i}")}}));
+            }
+            for live in d.streams.values_mut() {
+                assert!(live.refresh());
+            }
+            paint(hwnd, &panels, Some(&d)).unwrap();
+            let view = frame(&panels, Some(&d));
+            for position in 0..6 {
+                let slot = d.slot_at(position).unwrap();
+                let expected = if part == "partial" {
+                    format!("partial-{slot}")
+                } else {
+                    format!("partial-{slot} complete-{slot}")
+                };
+                let card = view
+                    .lines()
+                    .filter(|s| s.starts_with("A\t"))
+                    .nth(position)
+                    .unwrap();
+                assert_eq!(card, format!("A\t{expected}"));
+                assert_eq!(native::inspect_matrix(position, 7), 1);
+                assert_eq!(d.fields(slot, false).0, format!("next-{slot}"));
+            }
+        }
+        for (i, (_, turn, client)) in senders.into_iter().enumerate().rev() {
+            let page = json!({"data":[{"id":turn,"clientTurnId":client,"status":"completed","items":[{"type":"agentMessage","id":"agent"}]}]});
+            d.observe(
+                i,
+                Some(History::from([(id.into(), crate::outbox::turns(&page))])),
+            );
+            panels[i].chats[0].1 = vec![
+                (true, format!("message-{i}")),
+                (false, format!("confirmed-{i}")),
+            ];
+            paint(hwnd, &panels, Some(&d)).unwrap();
+            assert!(d.preview(i).is_none() && d.pending_text(i).is_none());
+            assert_eq!(native::inspect_matrix(d.position_of(i).unwrap(), 7), 2);
+        }
+        desk::activate(false);
+        native::destroy_matrix();
+    }
+    drop(d);
+    let (_, mut reopened) = Desk::load(&root, None).unwrap();
+    assert_eq!(reopened.slot_at(0), Some(5));
+    for i in 0..6 {
+        reopened.observe(i, Some(History::new()));
+        assert!(!reopened.direct(i));
+        assert_eq!(reopened.fields(i, false).0, format!("next-{i}"));
+    }
+    drop(reopened);
+    for i in 0..6 {
+        fs::remove_dir(root.join(i.to_string())).unwrap();
+    }
+    for file in ["workspace.dpapi", "workspace.lock"] {
+        fs::remove_file(root.join(file)).unwrap();
+    }
+    fs::remove_dir(root).unwrap();
+}

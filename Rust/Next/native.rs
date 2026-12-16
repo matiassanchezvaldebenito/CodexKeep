@@ -930,21 +930,25 @@ pub unsafe extern "C" fn create_matrix(cb: Callback, mode: i32) -> H {
     ui(|u| u.bench = bench);
     let inst = GetModuleHandleW(0);
     let name = wide("MatrixNextNative");
-    assert_ne!(
-        RegisterClassW(&Class(
-            11,
-            proc,
-            0,
-            0,
-            inst,
-            0,
-            LoadCursorW(0, 32512),
-            0,
-            0,
-            name.as_ptr()
-        )),
-        0
-    );
+    // Window classes belong to the process, even when each window has its own UI thread.
+    static REGISTER: std::sync::Once = std::sync::Once::new();
+    REGISTER.call_once(|| {
+        assert_ne!(
+            RegisterClassW(&Class(
+                11,
+                proc,
+                0,
+                0,
+                inst,
+                0,
+                LoadCursorW(0, 32512),
+                0,
+                0,
+                name.as_ptr()
+            )),
+            0
+        );
+    });
     let pos = if bench { -8500 } else { 70 };
     let h = CreateWindowExW(
         if bench { 0x08000080 } else { 0 },

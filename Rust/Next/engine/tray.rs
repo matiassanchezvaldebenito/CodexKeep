@@ -120,6 +120,14 @@ unsafe fn install(hwnd: H, operation: u32) -> bool {
     let mut icon = data(hwnd);
     icon.icon = LoadIconW(0, 32512); // Shared IDI_APPLICATION; never DestroyIcon.
     icon.flags = 1 | 2 | 4; // NIF_MESSAGE | NIF_ICON | NIF_TIP
+
+    // The optional integration test registers only a hidden temporary icon.
+    #[cfg(test)]
+    {
+        icon.flags |= 8; // NIF_STATE
+        icon.state = 1; // NIS_HIDDEN
+        icon.mask = 1;
+    }
     icon.callback = CALLBACK;
     put(&mut icon.tip, "CodexKeep");
     icon.icon != 0 && Shell_NotifyIconW(operation, &icon) != 0
@@ -372,6 +380,33 @@ mod tests {
         assert_eq!(offset_of!(Icon, icon), 32);
         assert_eq!(offset_of!(Icon, info), 304);
         assert_eq!(offset_of!(Icon, balloon_icon), 968);
+    }
+    #[test]
+    #[ignore = "requires an interactive Windows shell, uses a temporary hidden icon"]
+    fn hidden_shell_icon_round_trip() {
+        use crate::native::{
+            self,
+            win::{IsWindowVisible, PeekMessageW, SendMessageW},
+        };
+        unsafe {
+            let hwnd = native::create_matrix(crate::receive, 1);
+            assert_ne!(hwnd, 0);
+            let mut tray = Tray::new(hwnd, None, 0).expect("Windows notification area");
+            assert_eq!(tray.selected, 0);
+            assert!(tray.hide());
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            let restart: Vec<_> = "TaskbarCreated".encode_utf16().chain([0]).collect();
+            // Deliver only to this test window. Never restart Explorer.
+            SendMessageW(hwnd, RegisterWindowMessageW(restart.as_ptr()), 0, 0);
+            assert!(install(hwnd, NIM_MODIFY));
+            SendMessageW(hwnd, CALLBACK, ICON, 0x200);
+            let mut msg = Msg::default();
+            assert_ne!(PeekMessageW(&mut msg, hwnd, FORWARDED, FORWARDED, 1), 0);
+            assert_eq!(tray.handle(&msg, &[0], false), Action::Handled);
+            drop(tray);
+            assert!(!install(hwnd, NIM_MODIFY));
+            native::destroy_matrix();
+        }
     }
     #[test]
     fn notifications_never_echo_caller_content() {
