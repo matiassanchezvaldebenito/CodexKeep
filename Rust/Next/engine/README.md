@@ -42,6 +42,12 @@ Para recuperar la instrucción que todavía espera en CodexKeep, usa **Recuperar
 
 **Revisar envío** consulta la cola sin modificarla. Si el mensaje sigue allí, no se puede recuperar como borrador hasta retirarlo. Si ya no figura en la cola, comprueba el historial antes de confirmar la recuperación manual. Un mensaje ausente de la cola puede haberse ejecutado. Recuperarlo no lo vuelve a enviar.
 
+## Copiar y abrir enlaces
+
+En el historial de un cuadro, selecciona texto con el ratón y pulsa **Ctrl+C**. **Ctrl+A** selecciona todo el historial cargado del cuadro activo. La copia utiliza el portapapeles de Windows.
+
+Al pulsar un enlace web compatible, se muestra la dirección de destino para que puedas comprobarla. La respuesta predeterminada es **No**. Solo se abre el navegador si confirmas.
+
 ## Orden de los cuadros
 
 En el modo interactivo, arrastra el encabezado de un cuadro y suéltalo sobre otro para moverlo a esa posición. Al volver a abrir CodexKeep se conserva el orden. Cada hilo mantiene su cuenta, historial, borrador, nota y cola. Si no se puede guardar el cambio, la distribución anterior se conserva.

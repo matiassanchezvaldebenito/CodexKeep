@@ -609,6 +609,16 @@ unsafe fn pump(
                     };
                     match action.as_str() {
                         "draft" => d.draft(index, text),
+                        "copy" | "link" if d.enabled(index) => {
+                            let result = if action == "copy" {
+                                crate::history_actions::copy(hwnd, &text)
+                            } else {
+                                crate::history_actions::link(hwnd, &text)
+                            };
+                            if let Err(e) = result {
+                                warn(hwnd, e);
+                            }
+                        }
                         "add" if d.visible_count() < 6 && picker.is_none() && editor.is_none() => {
                             picker = Picker::open(hwnd, workers.len());
                             if let Some(window) = picker.as_mut() {
@@ -1233,6 +1243,12 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
         SendMessageW(hwnd, 0x201, 1, attach);
         SendMessageW(hwnd, 0x202, 0, attach);
         assert_eq!(desk::actions(), [("attach".to_owned(), 1, String::new())]);
+        for (action, value) in [("copy", "texto 🧩"), ("link", "https://example.org/")] {
+            let cmd = action.encode_utf16().chain([0]).collect::<Vec<_>>();
+            let data = value.encode_utf16().chain([0]).collect::<Vec<_>>();
+            receive(cmd.as_ptr(), 1, data.as_ptr());
+            assert_eq!(desk::actions(), [(action.to_owned(), 1, value.to_owned())]);
+        }
         let edit = GetDlgItem(hwnd, 100);
         let extra: Vec<_> = " extra\0".encode_utf16().collect();
         SendMessageW(edit, 0xc2, 1, extra.as_ptr() as H);

@@ -41,6 +41,8 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
                 | "rename"
                 | "note"
                 | "repo"
+                | "copy"
+                | "link"
         )
     {
         return false;

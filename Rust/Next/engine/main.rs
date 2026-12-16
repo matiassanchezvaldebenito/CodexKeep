@@ -7,6 +7,7 @@ mod create;
 mod desk;
 mod details;
 mod folder;
+mod history_actions;
 mod limits;
 #[path = "../native.rs"]
 mod native;

@@ -164,41 +164,77 @@ fn table(header: &str, divider: &str) -> bool {
             s.len() >= 2 && s.bytes().all(|b| b == b'-')
         })
 }
-fn web(url: &str) -> bool {
-    let Some((scheme, tail)) = url.split_once("://") else {
+fn host_ok(host: &str) -> bool {
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    // Browsers can reinterpret abbreviated, octal or hexadecimal IPv4 forms.
+    let last = host.rsplit('.').next().unwrap_or_default();
+    if last.bytes().all(|b| b.is_ascii_digit())
+        || last
+            .strip_prefix("0x")
+            .or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|v| v.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return false;
+    }
+    host.len() <= 253
+        && host.split('.').all(|part| {
+            (1..=63).contains(&part.len())
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+pub(crate) fn web(url: &str) -> bool {
+    // Require visible ASCII. International hosts use their ASCII IDNA form
+    // and non-ASCII paths can be percent-encoded. Never decode the authority.
+    if !url.bytes().all(|b| {
+        b.is_ascii_graphic()
+            && !matches!(
+                b,
+                b'\\' | b'"' | b'<' | b'>' | b'|' | b'^' | b'{' | b'}' | 96
+            )
+    }) {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
-    let authority = tail.split(['/', '?', '#']).next().unwrap_or("");
-    let (host, port) = if authority.starts_with('[') {
-        let Some((ip, rest)) = authority.split_once(']') else {
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let port = if let Some(ip) = authority.strip_prefix('[') {
+        let Some((ip, tail)) = ip.split_once(']') else {
             return false;
         };
-        if ip[1..].parse::<std::net::Ipv6Addr>().is_err() {
+        if ip.parse::<std::net::Ipv6Addr>().is_err() {
             return false;
         }
-        (ip, rest)
+        tail
     } else {
-        let i = authority.find(':').unwrap_or(authority.len());
-        authority.split_at(i)
+        let (host, tail) = authority.split_at(authority.find(':').unwrap_or(authority.len()));
+        if !host_ok(host) {
+            return false;
+        }
+        tail
     };
-    (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
-        && !url
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '"' | '<' | '>'))
-        && !authority.contains('@')
-        && !host.is_empty()
-        && (host.starts_with('[')
-            || host.split('.').all(|label| {
-                !label.is_empty()
-                    && label
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-            }))
-        && (port.is_empty()
-            || port
-                .strip_prefix(':')
-                .is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()))
+    if !port.is_empty()
+        && !port.strip_prefix(':').is_some_and(|p| {
+            p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0)
+        })
+    {
+        return false;
+    }
+    url.split('%').skip(1).all(|part| {
+        part.get(..2)
+            .and_then(|s| u8::from_str_radix(s, 16).ok())
+            .is_some_and(|b| !b.is_ascii_control() && b != b'\\' && b != b'"')
+    })
 }
+
 fn token(s: &str, base: usize) -> Option<(usize, &str, usize, Option<Arc<str>>)> {
     if let Some(rest) = s.strip_prefix('`') {
         let i = rest.find('`')?;

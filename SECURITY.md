@@ -10,6 +10,10 @@ Este documento describe el [ejecutable nativo de CodexKeep](Rust/Next/engine/REA
 
 El indicador de rama lee metadatos locales de Git. No inicia procesos de Git ni consulta remotos. Las rutas manuales se guardan cifradas por cuenta e hilo y no se añaden a las instrucciones enviadas a Codex.
 
+## Historial y enlaces
+
+El texto que copies sale del almacenamiento cifrado y queda disponible en el portapapeles de Windows. La apertura de enlaces requiere confirmación. Solo se admiten direcciones HTTP o HTTPS sin credenciales, con nombres de dominio en ASCII o IDNA y caracteres internacionales codificados en la ruta. Revisa el destino antes de aceptar. La validación del formato no determina la fiabilidad del sitio.
+
 ## Archivos y capturas
 
 Al adjuntar archivos existentes se guardan referencias locales. Los originales conservan su protección y pueden cambiar antes del envío. Las rutas de documentos forman parte del texto que recibe Codex. Comprueba el contenido y el destino antes de enviar.

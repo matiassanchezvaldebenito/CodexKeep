@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-mod history;
+pub(crate) mod history;
 #[path = "../win.rs"]
 pub(crate) mod win;
 use std::cell::{Cell, RefCell};
@@ -827,18 +827,19 @@ unsafe extern "system" fn proc(h: H, m: u32, a: H, b: H) -> H {
         }
         0x100 if GetKeyState(17) < 0 => {
             let s = ui(|u| {
-                let c = u.current.and_then(|i| u.cards.get_mut(i))?;
+                let i = u.current?;
+                let c = u.cards.get_mut(i)?;
                 if a == 65 {
                     c.history.select_all();
                 }
                 if a == 67 {
-                    Some(c.history.selected())
+                    Some((i, c.history.selected()))
                 } else {
                     None
                 }
             });
-            if let Some(t) = s.filter(|s| !s.is_empty()) {
-                emit("copy", 0, &t)
+            if let Some((i, t)) = s.filter(|(_, s)| !s.is_empty()) {
+                emit("copy", i, &t)
             }
             redraw();
         }
