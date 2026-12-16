@@ -6,6 +6,22 @@ El ejecutable Win32 usa Rust, GDI, DPAPI y el proceso externo de Codex App Serve
 
 Desde Rust/Next, con PowerShell 7, Cargo, Rust MSVC x64, las herramientas de C++ de Visual Studio y el SDK de Windows, ejecuta ./build-engine.ps1. El script ejecuta pruebas locales y genera engine/target/release/CodexKeep.exe. Los argumentos --demo y --demo-multi abren ejemplos de una y dos cuentas con datos simulados. No envían mensajes.
 
+### Paquete portátil de prueba
+
+En PowerShell 7 x64, desde `Rust/Next`, ejecuta `./package-engine.ps1 -Build` para compilar y preparar el ZIP. Sin `-Build` se reutiliza el ejecutable local. Hazlo solo desde una copia de confianza. El script valida el formato Win32 x64, la ausencia de encabezado CLR y los dos escenarios con datos simulados.
+
+La salida predeterminada está en `.tmp/portable` en la raíz del proyecto. El ZIP contiene únicamente el ejecutable, la guía y las sumas SHA-256. Compara la suma del ZIP con el archivo contiguo mediante `Get-FileHash`. El paquete carece de firma. La versión procede de Cargo y la huella identifica el binario exacto.
+
+Para repetir el empaquetado con la misma versión y los mismos bytes, usa estas órdenes en la misma sesión.
+
+```powershell
+$a = ./package-engine.ps1
+$b = ./package-engine.ps1 -ExpectedVersion $a.Version -ExpectedSha256 $a.ExeSha256 -OutputDirectory ../../.tmp/second
+$a.ZipSha256 -eq $b.ZipSha256
+```
+
+Extrae el ZIP en una carpeta de confianza y ejecuta `.\CodexKeep.exe --demo` para explorar los ejemplos. El modo interactivo requiere la instalación externa de Codex y comparte el espacio cifrado local del usuario. Desactiva el inicio con Windows antes de retirar la aplicación.
+
 ## Espacio de trabajo con envíos reales
 
 Desde `Rust/Next`, ejecuta `./Start-CodexKeep.ps1` con la sesión de Codex abierta. Al iniciar sin datos previos se verifica la cuenta predeterminada y se crea un espacio vacío para ese usuario y espacio de trabajo. Pulsa **Añadir el primer chat** o **Añadir chat**. Elige un perfil configurado y selecciona un hilo reciente. También puedes escribir el título, el nombre del proyecto o una ruta absoluta de carpeta. Confirma con **Añadir** o con un doble clic.
