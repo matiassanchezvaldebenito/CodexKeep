@@ -2,6 +2,7 @@
 mod accounts;
 mod approval;
 mod attachments;
+mod benchmark;
 mod branches;
 mod catalog;
 mod clipboard_files;
@@ -199,6 +200,11 @@ unsafe fn display(accounts: &[Account], panes: &[(usize, Messages)], check: bool
     Ok(())
 }
 fn run(args: &[String]) -> Result<String> {
+    if let [flag, path] = args {
+        if flag == "--bench" {
+            return unsafe { benchmark::run(Path::new(path)) };
+        }
+    }
     if args.is_empty()
         || matches!(args,[flag] if flag=="--keep")
         || matches!(args,[flag,_] if flag=="--import")

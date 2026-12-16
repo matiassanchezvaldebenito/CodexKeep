@@ -47,6 +47,12 @@ fn sample(handle: H) -> Sample {
     }
 }
 
+pub(crate) fn benchmark_sample() -> Option<(usize, usize, u64)> {
+    let s = sample(-1);
+    let m = s.memory?;
+    Some((m.resident, m.committed, s.cpu_ticks?))
+}
+
 fn server(pid: u32) -> Option<Sample> {
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };

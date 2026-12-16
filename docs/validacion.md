@@ -44,6 +44,32 @@ Usa Windows x64, PowerShell 7, Git, Rust estable con Cargo y destino MSVC x64, l
 
 El [script de compilación](../Rust/Next/build-engine.ps1) ejecuta las pruebas de Cargo, compila en modo Release y lanza `--check-one` y `--check`. Comprueba que Cargo indique cero fallos y que ambas verificaciones informen `ok panes=6` y `clr=false`.
 
+### Comparar el consumo de las interfaces
+
+Además del entorno de Rust, instala el SDK de .NET 8 con escritorio de Windows para compilar la referencia WPF. Desde la raíz del repositorio, ejecuta los comandos en orden y detente si falla una compilación.
+
+```powershell
+./Rust/Next/build-engine.ps1
+dotnet build ./Rust/Next/reference/MatrixVerification.csproj -c Release
+./Rust/Next/compare-engine.ps1
+```
+
+La [comparación](../Rust/Next/compare-engine.ps1) alterna tres pares de procesos en el mismo equipo. Cada proceso crea una ventana fuera de pantalla con seis cuadros y carga 4, 12 y 24 turnos sintéticos por cuadro. Después espera tres segundos, desplaza un historial en 160 pasos y espera un segundo adicional. Los CSV quedan en `.tmp`. La referencia usa WPF con su modelo de vista y el cliente Rust carga los mensajes en los controles Win32. Ninguno inicia el servidor de Codex.
+
+Medianas de tres ejecuciones por interfaz el 16 de diciembre de 2026.
+
+| Medición | Rust y Win32 | WPF 1.2 |
+| --- | ---: | ---: |
+| Memoria residente | 13,42 MiB | 236,57 MiB |
+| Memoria privada comprometida | 2,88 MiB | 176,09 MiB |
+| CPU durante la pausa | 0 ms | 1 859 ms |
+| CPU durante el desplazamiento | 172 ms | 4 172 ms |
+| Tiempo transcurrido durante el desplazamiento | 6 012 ms | 5 857 ms |
+
+El tiempo de CPU durante el desplazamiento varió entre 109 y 516 ms en Rust y entre 3 750 y 4 234 ms en WPF. La duración incluye las esperas programadas y depende de cómo Windows despache los temporizadores.
+
+La memoria se mide al cargar 24 turnos por cuadro. El tiempo de CPU suma el trabajo de todos los hilos del proceso. El intervalo de pausa puede incluir trabajo pendiente de la carga. Una lectura de cero indica que el contador no registró un incremento. Estos resultados describen la interfaz en este equipo y excluyen la sincronización, el almacenamiento de conversaciones reales y el servidor externo.
+
 ### Cliente híbrido
 
 Instala además el SDK de .NET 8 con escritorio de Windows. El primer comando prepara el motor 1.2 dentro del clon.
