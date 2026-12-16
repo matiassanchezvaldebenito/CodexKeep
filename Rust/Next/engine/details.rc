@@ -1,0 +1,31 @@
+#pragma code_page(65001)
+#include <winres.h>
+
+#define IDD_ALIAS 201
+#define IDD_NOTE 202
+#define IDC_TEXT 1001
+#define IDC_ERROR 1002
+
+IDD_ALIAS DIALOGEX 0, 0, 260, 82
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Título local"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Deja el título vacío para recuperar el nombre original.", -1, 8, 8, 244, 12
+    EDITTEXT IDC_TEXT, 8, 22, 244, 15, ES_AUTOHSCROLL
+    LTEXT "", IDC_ERROR, 8, 40, 244, 12
+    DEFPUSHBUTTON "Guardar", IDOK, 142, 57, 52, 16
+    PUSHBUTTON "Cancelar", IDCANCEL, 200, 57, 52, 16
+END
+
+IDD_NOTE DIALOGEX 0, 0, 280, 170
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Nota privada"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Solo se guarda en este equipo. No se envía a Codex.", -1, 8, 8, 264, 12
+    EDITTEXT IDC_TEXT, 8, 22, 264, 104, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+    LTEXT "", IDC_ERROR, 8, 129, 264, 12
+    DEFPUSHBUTTON "Guardar", IDOK, 162, 146, 52, 16
+    PUSHBUTTON "Cancelar", IDCANCEL, 220, 146, 52, 16
+END

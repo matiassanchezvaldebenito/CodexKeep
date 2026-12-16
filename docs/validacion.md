@@ -8,7 +8,8 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 
 | Variante | Escenario | Resultado observado | Alcance |
 | --- | --- | --- | --- |
-| Nativa | Pruebas locales con Cargo | 27 aprobadas | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
+| Nativa | Pruebas locales con Cargo | 31 aprobadas | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
+| Nativa | Títulos y notas privadas | Los botones Win32 guardaron un título Unicode y una nota multilínea que se recuperaron tras reabrir el archivo cifrado. | Pruebas locales con diálogos ocultos y perfiles sintéticos. Se verificaron el aislamiento entre perfiles, la cancelación tras un error y la exclusión de estos campos en los parámetros de envío. |
 | Nativa | Seis cuadros con una y dos cuentas simuladas | Dos controles Win32 aprobados sin cargar el runtime de .NET | La segunda cuenta es simulada. |
 | Nativa | Lectura y reconexión con Codex | Se recuperaron seis hilos con 34 mensajes en la corrida de referencia | Se interrumpió el proceso hijo del ensayo. La cantidad de mensajes depende del historial elegido. |
 | Nativa | Doble Enter y cola en una compilación instrumentada | Dos instrucciones, dos turnos completos. El cuadro vecino se mantuvo intacto y ambos borradores se recuperaron al reabrir. | Prueba de integración con una cuenta. El banco de envío no forma parte de la suite pública. |
@@ -56,4 +57,4 @@ La prueba prolongada excluye suspensiones, intervalos excesivos, minimización y
 
 ## Criterios pendientes
 
-Antes de sustituir la referencia, falta verificar dos cuentas reales, comprobar los turnos en ambas ventanas en los dos sentidos y repetir el ensayo prolongado con el motor nativo. La gestión de cuadros, adjuntos, notas, cancelación y bandeja del híbrido todavía no tiene cobertura equivalente en el cliente nativo.
+Antes de sustituir la referencia, falta verificar dos cuentas reales, comprobar los turnos en ambas ventanas en los dos sentidos y repetir el ensayo prolongado con el motor nativo. La gestión de cuadros, adjuntos, cancelación y bandeja del híbrido todavía no tiene cobertura equivalente en el cliente nativo.

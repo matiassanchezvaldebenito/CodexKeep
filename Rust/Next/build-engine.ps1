@@ -5,12 +5,15 @@ Set-Location -LiteralPath $PSScriptRoot
 $oldPath=$env:Path
 $oldHome=$env:CARGO_HOME
 $oldLib=$env:LIB
+$oldInclude=$env:INCLUDE
 try {
     if(Test-Path ../toolchain/bin/cargo.exe){
         $env:Path="$(Resolve-Path ../toolchain/bin);$oldPath"
         $env:CARGO_HOME="$PSScriptRoot/../../.tmp/cargo-home"
     }
-    $env:Path="$vc/bin/Hostx64/x64;$env:Path"
+    $sdkVersion=Split-Path $sdk -Leaf
+    $env:Path="$kits/bin/$sdkVersion/x64;$vc/bin/Hostx64/x64;$env:Path"
+    $env:INCLUDE="$kits/Include/$sdkVersion/um;$kits/Include/$sdkVersion/shared;$vc/include;$oldInclude"
     $env:LIB="$vc/lib/x64;$sdk/um/x64;$sdk/ucrt/x64;$oldLib"
     Set-Location engine
     if($Fetch){ cargo fetch --target x86_64-pc-windows-msvc; if($LASTEXITCODE){throw 'Cargo fetch'}; return }
@@ -30,5 +33,6 @@ try {
     $env:Path=$oldPath
     $env:CARGO_HOME=$oldHome
     $env:LIB=$oldLib
+    $env:INCLUDE=$oldInclude
     Set-Location -LiteralPath $PSScriptRoot
 }

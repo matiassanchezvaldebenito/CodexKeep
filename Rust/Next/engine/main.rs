@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod desk;
+mod details;
 mod limits;
 #[path = "../native.rs"]
 mod native;

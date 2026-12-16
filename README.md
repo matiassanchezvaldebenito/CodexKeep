@@ -24,7 +24,7 @@ El modo interactivo requiere una sesión de Codex y una lista privada de hilos e
 
 - **Continuidad.** Cada cuadro corresponde a un hilo de Codex. La aplicación vuelve a leer las conversaciones al recuperar la conexión y verifica la identidad de la cuenta antes de mostrar datos nuevos.
 - **Entrega.** El cliente guarda el pendiente cifrado antes de solicitar el envío. Si no puede confirmar el resultado, conserva el mensaje para revisión. Una desconexión no genera un reenvío automático.
-- **Privacidad.** Windows DPAPI protege los borradores y la cola local. Las credenciales permanecen en Codex. El archivo de importación se mantiene fuera del repositorio.
+- **Privacidad.** Windows DPAPI protege los borradores, la cola, los títulos locales y las notas privadas. Las credenciales permanecen en Codex. El archivo de importación se mantiene fuera del repositorio.
 - **Cuota.** Con un perfil, el indicador aparece en el encabezado. Con varios, cada cuadro muestra la cuota de su cuenta. La validación con dos cuentas reales está pendiente.
 
 ## Estado de la migración
@@ -35,4 +35,4 @@ El modo interactivo requiere una sesión de Codex y una lista privada de hilos e
 | [Híbrido](Rust/Next/Host) | Comparar la interfaz Win32 con el motor anterior | Windows y .NET 8 |
 | [Codex Matrix 1.2](CodexMatrix-1.2) | Referencia funcional previa a la migración | Windows y .NET 8 con WPF |
 
-La versión nativa todavía requiere importar los hilos. Quedan pendientes el selector de chats y cuentas, los adjuntos, las notas, la cancelación de turnos y la bandeja del sistema. La [matriz de validación](docs/validacion.md) separa las pruebas de cada implementación y las comprobaciones que aún requieren una sesión real.
+La versión nativa todavía requiere importar los hilos. Quedan pendientes el selector de chats y cuentas, los adjuntos, la cancelación de turnos y la bandeja del sistema. La [matriz de validación](docs/validacion.md) separa las pruebas de cada implementación y las comprobaciones que aún requieren una sesión real.

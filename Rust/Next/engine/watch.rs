@@ -1,5 +1,6 @@
 use crate::{
-    desk::{self, Desk},
+    desk::{self, Desk, Detail},
+    details::{Editor, Outcome},
     outbox::{Command, History, State},
 };
 use crate::{
@@ -238,6 +239,13 @@ unsafe fn paint(hwnd: H, panels: &[Panel], desk: Option<&Desk>) -> Result<()> {
                         )
                     );
                 }
+                if let Some(alias) = d.detail(slot, Detail::Alias).filter(|v| !v.is_empty()) {
+                    fields[2] = crate::clean(alias);
+                }
+                // Only the presence flag belongs in the render protocol.
+                if d.detail(slot, Detail::Note).is_some_and(|v| !v.is_empty()) {
+                    fields[6] = "1".into();
+                }
                 fields[5] = crate::clean(draft);
                 fields[7] = u8::from(pending && !d.uncertain(slot)).to_string();
                 fields[12] = u8::from(d.queued(slot)).to_string();
@@ -276,8 +284,20 @@ unsafe fn pump(
     let mut msg = Msg::default();
     let mut rounds = 0;
     let mut baseline = None;
+    let mut editor: Option<Editor> = None;
     while GetMessageW(&mut msg, 0, 0, 0) > 0 {
         if msg.0 != hwnd || msg.1 != UPDATE {
+            if let (Some(e), Some(d)) = (editor.as_ref(), desk.as_deref_mut()) {
+                match e.handle(&mut msg, |value| d.set_detail(e.slot, e.field, value)) {
+                    Outcome::Handled => continue,
+                    Outcome::Close => {
+                        editor = None;
+                        paint(hwnd, panels, Some(d))?;
+                        continue;
+                    }
+                    Outcome::Pass => {}
+                }
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if let Some(d) = desk.as_deref_mut() {
@@ -285,6 +305,27 @@ unsafe fn pump(
                 for (action, index, text) in desk::actions() {
                     match action.as_str() {
                         "draft" => d.draft(index, text),
+                        "note" | "rename" if editor.is_none() => {
+                            let field = if action == "note" {
+                                Detail::Note
+                            } else {
+                                Detail::Alias
+                            };
+                            if let Some(current) = d.detail(index, field) {
+                                let fallback = format!("Cuadro {}", index + 1);
+                                let title = d
+                                    .detail(index, Detail::Alias)
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or(&fallback);
+                                editor = Editor::open(hwnd, index, field, current, title);
+                                if editor.is_none() {
+                                    let message = "No se pudo abrir el editor local.\0"
+                                        .encode_utf16()
+                                        .collect::<Vec<_>>();
+                                    MessageBoxW(hwnd, message.as_ptr(), std::ptr::null(), 16);
+                                }
+                            }
+                        }
                         "queue" => {
                             let _ = d.queue(index, &text);
                             repaint = true;
@@ -391,6 +432,13 @@ unsafe fn pump(
                 Update::Offline | Update::Locked => d.observe(i, None),
                 Update::Sent(id, client, state) => d.response(i, id, client, *state),
                 _ => {}
+            }
+            if matches!(
+                &update,
+                Update::Locked | Update::Sent(_, _, State::WrongOwner)
+            ) && editor.as_ref().is_some_and(|e| d.routes[e.slot].0 == i)
+            {
+                editor = None;
             }
         }
         if matches!(&update, Update::Sent(_, _, State::WrongOwner)) {

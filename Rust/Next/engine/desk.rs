@@ -21,7 +21,16 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
     if !ACTIVE.get()
         || !matches!(
             action,
-            "closing" | "draft" | "send" | "queue" | "cancelNext" | "more" | "resolve" | "open"
+            "closing"
+                | "draft"
+                | "send"
+                | "queue"
+                | "cancelNext"
+                | "more"
+                | "resolve"
+                | "open"
+                | "rename"
+                | "note"
         )
     {
         return false;
@@ -43,6 +52,20 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
 pub fn actions() -> Vec<(String, usize, String)> {
     ACTIONS.with(|v| std::mem::take(&mut *v.borrow_mut()))
 }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Detail {
+    Alias,
+    Note,
+}
+impl Detail {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Alias => "alias",
+            Self::Note => "note",
+        }
+    }
+}
+
 pub struct Desk {
     store: Vault,
     data: Value,
@@ -185,7 +208,45 @@ impl Desk {
     pub fn enabled(&self, slot: usize) -> bool {
         self.routes.get(slot).is_some_and(|(i, _)| self.active[*i])
     }
-    // All queue transitions commit atomically with the rest of the workspace.
+    pub fn detail(&self, slot: usize, field: Detail) -> Option<&str> {
+        if !self.enabled(slot) {
+            return None;
+        }
+        Some(
+            self.data["state"][self.key(slot)][field.key()]
+                .as_str()
+                .unwrap_or_default(),
+        )
+    }
+    pub fn set_detail(&mut self, slot: usize, field: Detail, text: &str) -> Result<()> {
+        let current = self.detail(slot, field).ok_or("cuenta sin verificar")?;
+        if text.contains('\0') {
+            return Err("Texto no válido");
+        }
+        let text = match field {
+            Detail::Alias => {
+                if text.contains(['\r', '\n']) || text.encode_utf16().count() > 140 {
+                    return Err("El título admite una línea de hasta 140 caracteres.");
+                }
+                text.trim()
+            }
+            Detail::Note => text,
+        };
+        if current == text {
+            return Ok(());
+        }
+        let key = self.key(slot);
+        let mut item = self.data["state"][&key].clone();
+        if text.is_empty() {
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove(field.key());
+            }
+        } else {
+            item[field.key()] = json!(text);
+        }
+        self.commit(&key, item)
+    }
+    // All local edits and queue transitions commit atomically with the workspace.
     fn commit(&mut self, key: &str, next: Value) -> Result<()> {
         let old = std::mem::replace(&mut self.data["state"][key], next);
         self.dirty = true;
@@ -604,6 +665,74 @@ mod tests {
         assert!(d.prepare_queued(0).is_err());
         assert!(d.queued(0));
         assert_eq!(d.pending_text(0), None);
+        assert_eq!(d.fields(0, false).0, "third");
+        cleanup(root, d);
+    }
+    #[test]
+    fn private_details_follow_owner_and_never_enter_requests() {
+        let (root, mut d, req) = queued_fixture("details");
+        let note = "  private-note\r\nlínea dos 🧩  ";
+        assert_eq!(d.detail(0, Detail::Alias), Some(""));
+        d.set_detail(0, Detail::Alias, "  private-alias  ").unwrap();
+        d.set_detail(0, Detail::Note, note).unwrap();
+        assert_eq!(d.detail(1, Detail::Note), Some(""));
+        d.set_detail(1, Detail::Note, "neighbor-note").unwrap();
+        assert_eq!(d.fields(0, false).0, "third");
+        assert_eq!(d.pending_text(0), Some("first"));
+        delivered(&mut d, &req);
+        let queued = d.prepare_queued(0).unwrap();
+        assert_eq!(queued.text, "second");
+        assert!(!queued.params().to_string().contains("private-"));
+        let normal = d.prepare(1, "neighbor").unwrap();
+        assert!(!normal.params().to_string().contains("neighbor-note"));
+        let bytes = fs::read(root.join("workspace.dpapi")).unwrap();
+        assert!(!bytes.windows(8).any(|s| s == b"private-"));
+        drop(d);
+
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        assert_eq!(d.detail(0, Detail::Note), None);
+        assert!(d.set_detail(0, Detail::Alias, "overwrite").is_err());
+        assert_eq!(d.detail(usize::MAX, Detail::Note), None);
+        for owner in 0..2 {
+            d.observe(owner, Some(recent()));
+        }
+        assert_eq!(d.detail(0, Detail::Alias), Some("private-alias"));
+        assert_eq!(d.detail(0, Detail::Note), Some(note));
+        assert_eq!(d.detail(1, Detail::Note), Some("neighbor-note"));
+        assert_eq!(d.detail(1, Detail::Alias), Some(""));
+        d.set_detail(0, Detail::Alias, "   ").unwrap();
+        d.set_detail(0, Detail::Note, "").unwrap();
+        d.observe(1, None);
+        assert_eq!(d.detail(1, Detail::Note), None);
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        for owner in 0..2 {
+            d.observe(owner, Some(recent()));
+        }
+        assert_eq!(d.detail(0, Detail::Alias), Some(""));
+        assert_eq!(d.detail(0, Detail::Note), Some(""));
+        assert_eq!(d.detail(1, Detail::Note), Some("neighbor-note"));
+        cleanup(root, d);
+    }
+    #[test]
+    fn private_details_validate_utf16_and_rollback() {
+        let (root, mut d, _) = queued_fixture("detail-failure");
+        let alias = "🧩".repeat(70);
+        d.set_detail(0, Detail::Alias, &alias).unwrap();
+        assert!(d
+            .set_detail(0, Detail::Alias, &format!("{alias}x"))
+            .is_err());
+        assert!(d.set_detail(0, Detail::Alias, "one\ntwo").is_err());
+        assert!(d.set_detail(0, Detail::Note, "hidden\0text").is_err());
+        let long = "multiline\n".repeat(150);
+        d.set_detail(0, Detail::Note, &long).unwrap();
+        fs::write(root.join("workspace.dpapi"), b"corrupt").unwrap();
+        assert!(d.set_detail(0, Detail::Note, "").is_err());
+        assert!(d.set_detail(0, Detail::Alias, "changed").is_err());
+        assert!(d.error);
+        assert_eq!(d.detail(0, Detail::Note), Some(long.as_str()));
+        assert_eq!(d.detail(0, Detail::Alias), Some(alias.as_str()));
+        assert!(d.queued(0));
         assert_eq!(d.fields(0, false).0, "third");
         cleanup(root, d);
     }

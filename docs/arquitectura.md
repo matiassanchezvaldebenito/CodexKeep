@@ -21,6 +21,12 @@ La [cuota disponible](../Rust/Next/engine/limits.rs) pertenece a la cuenta. Con 
 
 El [almacenamiento](../Rust/Next/engine/vault.rs) cifra el estado con DPAPI para el usuario de Windows. Un bloqueo exclusivo protege el archivo de trabajo. Cada actualización escribe un archivo temporal cifrado, lo sincroniza y sustituye el anterior. Si falla el guardado previo al envío, la solicitud queda bloqueada.
 
+## Títulos locales y notas privadas
+
+Los [editores Win32](../Rust/Next/engine/details.rs) utilizan [recursos de diálogo](../Rust/Next/engine/details.rc) compilados con el SDK de Windows. El bucle principal sigue procesando las actualizaciones de las cuentas mientras el usuario edita. Si se detecta otra identidad, se cierra el editor del perfil afectado.
+
+Al guardar, el título y la nota se asocian al usuario, el espacio de trabajo y el hilo en el mismo archivo cifrado. La vista de conversación recibe el título y un indicador de existencia de la nota. El texto de la nota se muestra solo al abrir su editor. Ambos campos quedan fuera de los parámetros de envío a Codex.
+
 ## Cómo comprobarlo
 
 Consulta las [instrucciones del motor](../Rust/Next/engine/README.md) para compilar, ejecutar pruebas locales y distinguir los modos de lectura de los envíos reales. El [observador de estabilidad](../Rust/Next/engine/soak.rs) mide la continuidad de seis hilos en reposo. Los envíos y la convivencia de varias cuentas reales requieren validaciones separadas. Los [límites de seguridad](../SECURITY.md) detallan qué datos permanecen fuera del archivo cifrado.
