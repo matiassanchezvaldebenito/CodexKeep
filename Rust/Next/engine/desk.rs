@@ -30,6 +30,8 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
                 | "resolve"
                 | "open"
                 | "move"
+                | "discard"
+                | "undo"
                 | "rename"
                 | "note"
         )
@@ -74,6 +76,8 @@ pub struct Desk {
     pub routes: Vec<(usize, String)>,
     // Display positions map to stable slots. Worker replies never use positions.
     order: Vec<usize>,
+    // Oldest removal first. The hidden slots form the suffix of order.
+    hidden: Vec<(usize, usize)>,
     active: Vec<bool>,
     recent: Vec<History>,
     pub more: Vec<std::collections::HashSet<String>>,
@@ -141,18 +145,68 @@ fn display_order(data: &Value, count: usize) -> Result<Vec<usize>> {
     }
     Ok(order)
 }
+fn state_key(data: &Value, route: &(usize, String)) -> String {
+    let (owner, id) = route;
+    let p = &data["profiles"][*owner];
+    json!([p["userId"], p["chatgptAccountId"], id]).to_string()
+}
+fn removable(item: &Value) -> bool {
+    item["pending"].is_null() && item["queued"].is_null()
+}
+fn removals(
+    data: &Value,
+    order: &[usize],
+    routes: &[(usize, String)],
+) -> Result<Vec<(usize, usize)>> {
+    let Some(saved) = data.get("hidden") else {
+        return Ok(Vec::new());
+    };
+    let invalid = "Historial de cuadros retirados no válido";
+    let stack: Vec<(usize, usize)> = serde_json::from_value(saved.clone()).map_err(|_| invalid)?;
+    let visible = order.len().checked_sub(stack.len()).ok_or(invalid)?;
+    for (i, &(slot, position)) in stack.iter().enumerate() {
+        // order is already a complete permutation. Validate the original
+        // position against the number of panes just before that removal.
+        if order[visible + i] != slot
+            || position >= order.len() - i
+            || !removable(&data["state"][state_key(data, &routes[slot])])
+        {
+            return Err(invalid);
+        }
+    }
+    Ok(stack)
+}
 impl Desk {
-    pub fn position_of(&self, slot: usize) -> usize {
-        self.order
+    pub fn visible_count(&self) -> usize {
+        self.order.len() - self.hidden.len()
+    }
+    pub fn position_of(&self, slot: usize) -> Option<usize> {
+        self.order[..self.visible_count()]
             .iter()
             .position(|s| *s == slot)
-            .expect("validated display order")
     }
     pub fn slot_at(&self, position: usize) -> Option<usize> {
-        self.order.get(position).copied()
+        self.order[..self.visible_count()].get(position).copied()
+    }
+    fn save_layout(&mut self, order: Vec<usize>, hidden: Vec<(usize, usize)>) -> Result<()> {
+        // Commit order, undo stack and any dirty drafts together. Leave all
+        // live mappings untouched on failure, including the previous dirty flag.
+        let mut next = self.data.clone();
+        next["order"] = json!(order);
+        next["hidden"] = json!(hidden);
+        if let Err(e) = self.store.save(&next) {
+            self.error = true;
+            return Err(e);
+        }
+        self.data = next;
+        self.order = order;
+        self.hidden = hidden;
+        self.error = false;
+        self.dirty = false;
+        Ok(())
     }
     pub fn move_card(&mut self, from: usize, to: usize) -> Result<()> {
-        if from >= self.order.len() || to >= self.order.len() {
+        if from >= self.visible_count() || to >= self.visible_count() {
             return Err("Posición no válida");
         }
         if from == to {
@@ -161,23 +215,35 @@ impl Desk {
         let mut next = self.order.clone();
         let slot = next.remove(from);
         next.insert(to, slot);
-        let previous = self
-            .data
-            .as_object_mut()
-            .unwrap()
-            .insert("order".into(), json!(next));
-        self.dirty = true;
-        if let Err(error) = self.flush() {
-            match previous {
-                Some(old) => self.data["order"] = old,
-                None => {
-                    self.data.as_object_mut().unwrap().remove("order");
-                }
-            }
-            return Err(error);
+        self.save_layout(next, self.hidden.clone())
+    }
+    pub fn discard(&mut self, position: usize) -> Result<()> {
+        let slot = self.slot_at(position).ok_or("Posición no válida")?;
+        // Check persisted state even when a disconnect has disabled the editor.
+        if !removable(&self.data["state"][self.key(slot)]) {
+            return Err(
+                "Espera a que termine el envío o revisa su estado antes de retirar el cuadro.",
+            );
         }
-        self.order = next;
-        Ok(())
+        let mut next = self.order.clone();
+        next.remove(position);
+        next.push(slot);
+        let mut hidden = self.hidden.clone();
+        hidden.push((slot, position));
+        self.save_layout(next, hidden)
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.hidden.is_empty()
+    }
+    pub fn undo(&mut self) -> Result<()> {
+        let mut hidden = self.hidden.clone();
+        let (slot, position) = hidden.pop().ok_or("No hay cuadros para recuperar")?;
+        let mut next = self.order.clone();
+        if next.pop() != Some(slot) || position > self.visible_count() {
+            return Err("Historial de cuadros retirados no válido");
+        }
+        next.insert(position, slot);
+        self.save_layout(next, hidden)
     }
     pub fn load(root: &Path, init: Option<Value>) -> Result<(Vec<Profile>, Self)> {
         let store = Vault::open(root)?;
@@ -197,6 +263,13 @@ impl Desk {
         // A queue can be promoted only in the session that created it.
         let count = profiles.iter().map(|p| p.ids.len()).sum();
         let order = display_order(&data, count)?;
+        let mut routes = vec![];
+        for (i, p) in profiles.iter().enumerate() {
+            for id in &p.ids {
+                routes.push((i, id.clone()))
+            }
+        }
+        let hidden = removals(&data, &order, &routes)?;
         let mut recovered = false;
         for item in data["state"].as_object_mut().unwrap().values_mut() {
             if !item["queued"].is_null() {
@@ -214,12 +287,6 @@ impl Desk {
         if recovered {
             store.save(&data)?;
         }
-        let mut routes = vec![];
-        for (i, p) in profiles.iter().enumerate() {
-            for id in &p.ids {
-                routes.push((i, id.clone()))
-            }
-        }
         let n = profiles.len();
         Ok((
             profiles,
@@ -228,6 +295,7 @@ impl Desk {
                 data,
                 routes,
                 order,
+                hidden,
                 active: vec![false; n],
                 recent: vec![History::new(); n],
                 more: vec![Default::default(); n],
@@ -237,9 +305,7 @@ impl Desk {
         ))
     }
     fn key(&self, slot: usize) -> String {
-        let (i, id) = &self.routes[slot];
-        let p = &self.data["profiles"][*i];
-        json!([p["userId"], p["chatgptAccountId"], id]).to_string()
+        state_key(&self.data, &self.routes[slot])
     }
     pub fn flush(&mut self) -> Result<()> {
         if self.dirty {
@@ -260,7 +326,8 @@ impl Desk {
         }
     }
     pub fn enabled(&self, slot: usize) -> bool {
-        self.routes.get(slot).is_some_and(|(i, _)| self.active[*i])
+        self.position_of(slot).is_some()
+            && self.routes.get(slot).is_some_and(|(i, _)| self.active[*i])
     }
     pub fn detail(&self, slot: usize, field: Detail) -> Option<&str> {
         if !self.enabled(slot) {
@@ -489,7 +556,7 @@ impl Desk {
     pub fn fields(&self, slot: usize, locked: bool) -> (&str, &str, bool) {
         let key = self.key(slot);
         let item = &self.data["state"][&key];
-        if locked {
+        if locked || self.position_of(slot).is_none() {
             return ("", "Cuenta bloqueada", false);
         }
         let pending = &item["pending"];
@@ -720,6 +787,103 @@ mod tests {
         assert!(d.queued(0));
         assert_eq!(d.pending_text(0), None);
         assert_eq!(d.fields(0, false).0, "third");
+        cleanup(root, d);
+    }
+    #[test]
+    fn discard_all_restart_undo_preserves_owner_and_text() {
+        let (root, mut d, req) = queued_fixture("discard");
+        assert!(!d.can_undo() && d.undo().is_err());
+        assert!(d.discard(0).is_err());
+        delivered(&mut d, &req);
+        assert!(d.discard(0).is_err()); // queued, even without pending
+        d.recover_queue(0).unwrap();
+        d.set_detail(0, Detail::Note, "private A").unwrap();
+        d.move_card(0, 1).unwrap();
+        d.discard(1).unwrap();
+        assert_eq!(d.position_of(0), None);
+        assert_eq!(d.position_of(1), Some(0));
+        assert_eq!(d.slot_at(1), None);
+        assert!(!d.enabled(0));
+        assert_eq!(d.detail(0, Detail::Note), None);
+        d.draft(0, "stale".into());
+        assert!(d.prepare(0, "second\r\n\r\nthird").is_err());
+        assert!(d.prepare_queued(0).is_err());
+        assert!(d.move_card(0, 1).is_err());
+        assert!(d.discard(1).is_err());
+        d.discard(0).unwrap();
+        assert_eq!(d.visible_count(), 0);
+        assert_eq!(d.slot_at(0), None);
+        assert!(d.can_undo());
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        assert_eq!(d.visible_count(), 0);
+        for i in 0..2 {
+            d.observe(i, Some(recent()));
+            assert!(!d.enabled(i));
+        }
+        d.undo().unwrap();
+        assert_eq!(d.slot_at(0), Some(1));
+        assert_eq!(d.fields(1, false).0, "neighbor");
+        d.undo().unwrap();
+        assert!(!d.can_undo());
+        assert_eq!(d.slot_at(1), Some(0));
+        assert_eq!(d.fields(0, false).0, "second\r\n\r\nthird");
+        assert_eq!(d.detail(0, Detail::Note), Some("private A"));
+        drop(d);
+        let (_, d) = Desk::load(&root, None).unwrap();
+        assert_eq!(d.visible_count(), 2);
+        assert!(!d.can_undo());
+        cleanup(root, d);
+    }
+    #[test]
+    fn offline_uncertain_and_failed_layout_preserve_mapping() {
+        let (root, mut d, req) = queued_fixture("layout-failure");
+        d.response(0, ID, &req.client, State::Uncertain);
+        d.observe(0, None);
+        assert!(d.discard(0).is_err());
+        d.discard(1).unwrap();
+        d.observe(0, Some(recent()));
+        delivered(&mut d, &req);
+        d.draft(0, "unsaved".into());
+        let before = d.data.clone();
+        fs::write(root.join("workspace.dpapi"), b"corrupt").unwrap();
+        assert!(d.undo().is_err() && d.error);
+        assert!(d.discard(0).is_err());
+        assert!(d.dirty && d.can_undo());
+        assert_eq!(d.data, before);
+        assert_eq!(d.visible_count(), 1);
+        assert_eq!(d.slot_at(0), Some(0));
+        assert_eq!(d.position_of(1), None);
+        cleanup(root, d);
+    }
+    #[test]
+    fn validate_removal_stack_before_recovery() {
+        let (root, d, _) = queued_fixture("invalid-hidden");
+        let mut data = d.data.clone();
+        assert!(removals(&data, &d.order, &d.routes).unwrap().is_empty());
+        for hidden in [
+            json!(null),
+            json!([[1, 2]]),
+            json!([[0, 0]]),
+            json!([[1, 1], [1, 0]]),
+            json!([[0, 0], [1, 0]]),
+            json!([[0, 0], [1, 0], [2, 0]]),
+        ] {
+            data["hidden"] = hidden;
+            assert!(removals(&data, &d.order, &d.routes).is_err());
+        }
+        data["hidden"] = json!([[1, 1]]);
+        assert_eq!(removals(&data, &d.order, &d.routes).unwrap(), vec![(1, 1)]);
+        data["hidden"] = json!([[0, 0], [1, 0]]);
+        d.store.save(&data).unwrap();
+        drop(d);
+        assert!(Desk::load(&root, None).is_err());
+        let v = Vault::open(&root).unwrap();
+        assert_eq!(v.load().unwrap(), data);
+        data["hidden"] = json!([]);
+        v.save(&data).unwrap();
+        drop(v);
+        let (_, d) = Desk::load(&root, None).unwrap();
         cleanup(root, d);
     }
     #[test]

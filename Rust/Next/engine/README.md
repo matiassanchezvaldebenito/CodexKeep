@@ -18,6 +18,12 @@ Enter envía texto real y Mayús + Enter inserta una línea. El turno puede cons
 
 En el modo interactivo, arrastra el encabezado de un cuadro y suéltalo sobre otro para moverlo a esa posición. Al volver a abrir CodexKeep se conserva el orden. Cada hilo mantiene su cuenta, historial, borrador, nota y cola. Si no se puede guardar el cambio, la distribución anterior se conserva.
 
+## Retirar y recuperar cuadros
+
+La **×** del encabezado retira el cuadro de la ventana y conserva la conversación de Codex. **Deshacer** recupera los cuadros en orden inverso, incluso al reabrir CodexKeep con la ventana vacía. Se conservan el borrador, el título y la nota de cada hilo. Si hay una instrucción pendiente, en cola o de entrega incierta, resuelve su estado antes de retirar el cuadro.
+
+Al procesar el retiro, el lector deja de consultar el historial de ese hilo. Una lectura ya iniciada puede terminar. El perfil sigue verificando la cuenta y la cuota. Al restaurar el cuadro se vuelve a solicitar el historial reciente.
+
 ## Títulos y notas locales
 
 En el menú de cada cuadro, **Renombrar** cambia el título solo en CodexKeep. Para volver al nombre de origen deja el campo vacío y guarda. El título admite una línea de hasta 140 unidades UTF-16.
@@ -26,7 +32,7 @@ En el menú de cada cuadro, **Renombrar** cambia el título solo en CodexKeep. P
 
 ## Protección y límites
 
-El almacenamiento local usa Windows DPAPI para el usuario actual en %LOCALAPPDATA%/CodexKeep/Native. Guarda la configuración, el orden de los cuadros, títulos locales, notas privadas, borradores y envíos pendientes. Las claves incluyen usuario de Codex, espacio de trabajo e hilo. Las credenciales y el historial permanecen bajo control de Codex. Los perfiles de la 1.2 y del híbrido permanecen separados. No hay importación automática de esos perfiles.
+El almacenamiento local usa Windows DPAPI para el usuario actual en %LOCALAPPDATA%/CodexKeep/Native. Guarda la configuración, el orden de los cuadros, los retiros recientes, títulos locales, notas privadas, borradores y envíos pendientes. Las claves incluyen usuario de Codex, espacio de trabajo e hilo. Las credenciales y el historial permanecen bajo control de Codex. Los perfiles de la 1.2 y del híbrido permanecen separados. No hay importación automática de esos perfiles.
 
 Los cambios de borrador se guardan cada 300 ms si hay cambios y al cerrar normalmente. Antes de solicitar un envío se confirma el guardado cifrado mediante sustitución atómica. Un fallo de guardado bloquea el envío. Si se desconoce el resultado se conserva el pendiente sin reenvío automático. Se busca el identificador del mensaje en los últimos cuatro turnos. Si Codex lo omite, solo se acepta una coincidencia exacta y única posterior al turno de referencia cuando se confirmó la entrada en la cola. En caso de duda revisa el hilo en Codex. Si queda un envío ambiguo, selecciona Revisar envío. Puedes abrir el hilo en el perfil predeterminado o recuperar el texto en el borrador tras comprobarlo. Recuperar no envía nada. Revisa el texto completo antes de pulsar Enter.
 

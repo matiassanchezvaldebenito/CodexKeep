@@ -128,6 +128,7 @@ pub enum Command {
     Submit(Request),
     Open(String),
     More(String),
+    Hidden(std::collections::HashSet<String>),
     Stop,
 }
 #[derive(Clone, Copy, PartialEq)]

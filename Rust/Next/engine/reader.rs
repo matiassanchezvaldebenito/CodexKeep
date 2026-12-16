@@ -27,6 +27,10 @@ impl Windows {
             self.more.remove(id);
         }
     }
+    pub fn reset(&mut self, id: &str) {
+        self.more.remove(id);
+        self.limits.remove(id);
+    }
     pub fn expand(&mut self, id: &str) {
         if self.more.remove(id) {
             self.limits.insert(id.into(), (self.limit(id) + 8).min(25));

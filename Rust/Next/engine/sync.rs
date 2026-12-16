@@ -113,6 +113,7 @@ impl Source for Reader {
 }
 #[derive(Default)]
 pub struct Guard {
+    pub hidden: HashSet<String>,
     owner: Option<Owner>,
     quota: Option<(Instant, Value)>,
 }
@@ -124,6 +125,7 @@ pub struct Snapshot {
 impl Guard {
     pub fn new(p: &Profile) -> Self {
         Self {
+            hidden: HashSet::new(),
             owner: p.owner.clone(),
             quota: None,
         }
@@ -135,7 +137,13 @@ impl Guard {
         }
         let mut chats = vec![];
         for id in &p.ids {
-            chats.push((id.clone(), source.history(id)?));
+            // Preserve route indices without reading a dismissed conversation.
+            let messages = if self.hidden.contains(id) {
+                Vec::new()
+            } else {
+                source.history(id)?
+            };
+            chats.push((id.clone(), messages));
         }
         let now = Instant::now();
         let fresh = match &self.quota {
@@ -196,6 +204,17 @@ mod tests {
                 calls: 0,
             },
         )
+    }
+    #[test]
+    fn hidden_threads_keep_their_slot_without_reading_history() {
+        let (p, mut f) = fixture("first");
+        let mut g = Guard::new(&p);
+        g.hidden.insert(p.ids[0].clone());
+        assert!(g.poll(&p, &mut f).unwrap().chats[0].1.is_empty());
+        assert_eq!(f.calls, 0);
+        g.hidden.clear();
+        assert!(!g.poll(&p, &mut f).unwrap().chats[0].1.is_empty());
+        assert_eq!(f.calls, 1);
     }
     #[test]
     fn isolated_same_thread() {

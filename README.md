@@ -1,6 +1,6 @@
 # CodexKeep
 
-**Hasta seis conversaciones de Codex en una ventana nativa de Windows.** Puedes seguir la respuesta de un hilo mientras escribes en otro. Puedes arrastrar los cuadros para ordenarlos. Cada hilo conserva su borrador y admite una instrucción adicional en espera.
+**Hasta seis conversaciones de Codex en una ventana nativa de Windows.** Puedes seguir la respuesta de un hilo mientras escribes en otro. Puedes arrastrar los cuadros para ordenarlos, retirarlos de la ventana y recuperarlos con **Deshacer**. Cada hilo conserva su borrador y admite una instrucción adicional en espera.
 
 El cliente está en desarrollo. La versión nativa usa Rust, Win32 y GDI. Se comunica con Codex App Server por entrada y salida estándar y funciona sin .NET. Es un proyecto independiente que utiliza un protocolo experimental de Codex.
 

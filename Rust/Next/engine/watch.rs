@@ -44,13 +44,15 @@ fn spawn(
     profile: Profile,
     tx: Sender<(usize, Update)>,
     mode: &str,
-    writable: bool,
+    hidden: std::collections::HashSet<String>,
 ) -> Worker {
+    let writable = mode == "--keep";
     let check = mode == "--check-watch";
     let monitor = matches!(mode, "--soak" | "--check-soak");
     let (stop, rx) = mpsc::channel();
     let join = thread::spawn(move || {
         let mut guard = Guard::new(&profile);
+        guard.hidden = hidden;
         let mut rpc = None;
         let mut previous = None;
         let mut last_history = History::new();
@@ -128,6 +130,18 @@ fn spawn(
                         break;
                     }
                 }
+                Ok(Command::Hidden(ids)) if writable => {
+                    for id in &ids {
+                        windows.reset(id);
+                        last_history.remove(id);
+                        if let Some(r) = rpc.as_mut() {
+                            r.windows.reset(id);
+                            r.recent.remove(id);
+                        }
+                    }
+                    guard.hidden = ids;
+                    previous = None;
+                }
                 Ok(Command::More(id)) if writable && profile.ids.contains(&id) => {
                     if let Some(r) = rpc.as_mut() {
                         r.windows.expand(&id);
@@ -188,11 +202,13 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
     let accounts = panels.iter().map(|p| p.account.clone()).collect::<Vec<_>>();
     let title = match desk {
         Some(d) if d.error => "Error al guardar",
+        Some(d) if d.visible_count() == 0 => "Sin cuadros",
         Some(_) => "CodexKeep",
         None => "Solo lectura",
     };
     let mut text = format!(
-        "{title}\t0\t{}\n",
+        "{title}\t{}\t{}\n",
+        u8::from(desk.is_some_and(Desk::can_undo)),
         crate::clean(crate::limits::header(&accounts))
     );
     let cards = panels
@@ -205,7 +221,7 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
                 .map(move |(local, (_, m))| (owner, local, m))
         })
         .collect::<Vec<_>>();
-    for position in 0..cards.len() {
+    for position in 0..desk.map_or(cards.len(), Desk::visible_count) {
         let slot = desk.and_then(|d| d.slot_at(position)).unwrap_or(position);
         let (owner, local, m) = cards[slot];
         // The native layer uses this key to preserve focus and clear stale undo buffers.
@@ -253,13 +269,46 @@ unsafe fn paint(hwnd: H, panels: &[Panel], desk: Option<&Desk>) -> Result<()> {
     let data: Vec<_> = text.encode_utf16().chain([0]).collect();
     native::update_matrix(data.as_ptr());
     for (slot, (_, items)) in panels.iter().flat_map(|p| p.chats.iter()).enumerate() {
-        let idx = desk.map_or(slot, |d| d.position_of(slot));
+        let Some(idx) = desk.map_or(Some(slot), |d| d.position_of(slot)) else {
+            continue;
+        };
         let readonly = !desk.is_some_and(|d| d.enabled(slot));
         if native::inspect_matrix(idx, 7) != items.len() as i32
             || native::inspect_matrix(idx, 8) != items.iter().filter(|(u, _)| *u).count() as i32
             || SendMessageW(GetDlgItem(hwnd, 100 + idx as i32), 0xcf, readonly as H, 0) == 0
         {
             return Err("cuadro sin sincronizar");
+        }
+    }
+    Ok(())
+}
+fn hidden(d: &Desk, owner: usize) -> std::collections::HashSet<String> {
+    d.routes
+        .iter()
+        .enumerate()
+        .filter(|(slot, (i, _))| *i == owner && d.position_of(*slot).is_none())
+        .map(|(_, (_, id))| id.clone())
+        .collect()
+}
+enum LayoutAction {
+    Move(usize, usize),
+    Discard(usize),
+    Undo,
+}
+fn apply_layout(d: &mut Desk, action: LayoutAction, workers: &[Worker]) -> Result<()> {
+    let before: Vec<_> = (0..workers.len()).map(|i| hidden(d, i)).collect();
+    match action {
+        LayoutAction::Discard(position) => d.discard(position)?,
+        LayoutAction::Undo => d.undo()?,
+        LayoutAction::Move(from, to) => return d.move_card(from, to),
+    }
+    for (i, old) in before.into_iter().enumerate() {
+        let next = hidden(d, i);
+        if next != old {
+            workers[i]
+                .stop
+                .send(Command::Hidden(next))
+                .map_err(|_| "Lector desconectado")?;
         }
     }
     Ok(())
@@ -295,18 +344,25 @@ unsafe fn pump(
             if let Some(d) = desk.as_deref_mut() {
                 let mut repaint = false;
                 // Every event in this batch came from the same screen layout.
-                let mut movement = None;
+                let mut layout = None;
                 for (action, position, text) in desk::actions() {
                     let index = match d.slot_at(position) {
                         Some(slot) => slot,
-                        None if action == "closing" => position,
+                        None if action == "closing" || action == "undo" => position,
                         None => continue,
                     };
                     match action.as_str() {
                         "draft" => d.draft(index, text),
                         "move" if editor.is_none() => {
-                            movement = text.parse::<usize>().ok().map(|to| (position, to));
+                            layout = text
+                                .parse::<usize>()
+                                .ok()
+                                .map(|to| LayoutAction::Move(position, to));
                         }
+                        "discard" if editor.is_none() => {
+                            layout = Some(LayoutAction::Discard(position))
+                        }
+                        "undo" if editor.is_none() => layout = Some(LayoutAction::Undo),
                         "note" | "rename" if editor.is_none() => {
                             let field = if action == "note" {
                                 Detail::Note
@@ -385,8 +441,11 @@ unsafe fn pump(
                         _ => {}
                     }
                 }
-                if let Some((from, to)) = movement {
-                    let _ = d.move_card(from, to);
+                if let Some(action) = layout {
+                    if let Err(reason) = apply_layout(d, action, workers) {
+                        let message = reason.encode_utf16().chain([0]).collect::<Vec<_>>();
+                        MessageBoxW(hwnd, message.as_ptr(), std::ptr::null(), 48);
+                    }
                     repaint = true;
                 }
                 if msg.1 == 0x113 {
@@ -538,7 +597,17 @@ pub unsafe fn run(
     let workers = profiles
         .into_iter()
         .enumerate()
-        .map(|(i, p)| spawn(hwnd, i, exe.clone(), p, tx.clone(), mode, writable))
+        .map(|(i, p)| {
+            spawn(
+                hwnd,
+                i,
+                exe.clone(),
+                p,
+                tx.clone(),
+                mode,
+                desk.as_ref().map(|d| hidden(d, i)).unwrap_or_default(),
+            )
+        })
         .collect::<Vec<_>>();
     drop(tx);
     let res = pump(
@@ -620,7 +689,7 @@ fn two_profiles_same_id_live_updates() {
 }
 
 #[test]
-fn native_drag_moves_the_view_without_sharing_editor_undo() {
+fn native_drag_discard_and_undo_keep_editors_isolated() {
     use std::{env, fs};
     let root = env::temp_dir().join(format!("CodexKeep-drag-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
@@ -685,6 +754,36 @@ fn native_drag_moves_the_view_without_sharing_editor_undo() {
         let rendered = frame(&panels, Some(&d));
         assert!(!rendered.contains("private note"));
         assert!(rendered.find("draft B").unwrap() < rendered.find("title A").unwrap());
+        let (stop, commands) = mpsc::channel();
+        let workers = [Worker {
+            stop,
+            join: thread::spawn(|| {}),
+        }];
+        for remaining in [1, 0] {
+            let x = native::inspect_matrix(0, 2) - 12;
+            let y = native::inspect_matrix(0, 1) + 12;
+            SendMessageW(hwnd, 0x201, 1, (x | (y << 16)) as H);
+            let actions = desk::actions();
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].0, "discard");
+            apply_layout(&mut d, LayoutAction::Discard(actions[0].1), &workers).unwrap();
+            assert!(
+                matches!(commands.try_recv(),Ok(Command::Hidden(ids)) if ids.len()==2-remaining)
+            );
+            paint(hwnd, &panels, Some(&d)).unwrap();
+            assert_eq!(native::inspect_matrix(remaining, 7), -1);
+        }
+        assert!(!frame(&panels, Some(&d)).contains("draft"));
+        let scale = GetDpiForSystem() as H;
+        for count in [1, 2] {
+            SendMessageW(hwnd, 0x201, 1, 300 * scale / 96 | ((20 * scale / 96) << 16));
+            assert_eq!(desk::actions()[0].0, "undo");
+            apply_layout(&mut d, LayoutAction::Undo, &workers).unwrap();
+            assert!(matches!(commands.try_recv(),Ok(Command::Hidden(ids)) if ids.len()==2-count));
+            paint(hwnd, &panels, Some(&d)).unwrap();
+            assert_eq!(d.visible_count(), count);
+        }
+        assert_eq!(frame(&panels, Some(&d)), rendered);
         desk::activate(false);
         native::destroy_matrix();
     }

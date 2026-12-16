@@ -18,6 +18,8 @@ El orden visible se guarda como una permutación de los cuadros importados. Las 
 
 El cliente valida el orden al abrir el archivo cifrado. Los espacios guardados antes de esta función usan el orden de importación. Al cambiar de hilo en un editor de Windows, se limpia el historial de deshacer del control para evitar que aparezca texto del chat anterior.
 
+El mismo archivo conserva las posiciones de los cuadros retirados. Una operación de retiro o restauración modifica la vista después de guardar el cambio. El lector de cada perfil omite los hilos retirados en las siguientes consultas de historial. Deshacer restaura la posición del último cuadro retirado y reactiva la lectura. El cliente rechaza el retiro si hay un envío pendiente o un mensaje en cola.
+
 ## Del borrador a la confirmación
 
 1. El [estado de la ventana](../Rust/Next/engine/desk.rs) asocia cada cuadro con el usuario, el espacio de trabajo y el hilo. Antes de enviar, comprueba el borrador y guarda un pendiente cifrado con un identificador nuevo y la referencia al turno anterior.

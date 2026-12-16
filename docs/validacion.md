@@ -8,7 +8,8 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 
 | Variante | Escenario | Resultado observado | Alcance |
 | --- | --- | --- | --- |
-| Nativa | Pruebas locales con Cargo | 34 aprobadas | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
+| Nativa | Pruebas locales con Cargo | 38 aprobadas | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
+| Nativa | Retirar y deshacer | En Win32 se retiraron los dos cuadros de ensayo y se restauraron desde la ventana vacía. Se comprobó la recuperación tras reiniciar con perfiles sintéticos. | Un lector simulado verificó que se omite el historial retirado. También se probaron envíos pendientes, un registro de retiros inválido y fallos de escritura. |
 | Nativa | Arrastre y reapertura | Al mover un cuadro se conservaron el historial y el borrador del hilo. El editor reasignado quedó sin acciones de deshacer del hilo anterior. | Se simularon eventos de ratón en una ventana Win32. Una prueba separada verificó el destino de los envíos y el orden tras reiniciar con dos perfiles sintéticos que comparten un identificador de hilo. |
 | Nativa | Títulos y notas privadas | Los botones Win32 guardaron un título Unicode y una nota multilínea que se recuperaron tras reabrir el archivo cifrado. | Pruebas locales con diálogos ocultos y perfiles sintéticos. Se verificaron el aislamiento entre perfiles, la cancelación tras un error y la exclusión de estos campos en los parámetros de envío. |
 | Nativa | Seis cuadros con una y dos cuentas simuladas | Dos controles Win32 aprobados sin cargar el runtime de .NET | La segunda cuenta es simulada. |
