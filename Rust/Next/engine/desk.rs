@@ -442,12 +442,20 @@ impl Desk {
                 // can still have hidden routes, drafts or other private state.
                 let profiles = sync::desk_profiles(&data["profiles"])?;
                 let owner = profiles[0].owner.as_ref().ok_or("Perfil sin verificar")?;
-                if data != Self::initial_workspace(owner) {
+                let mut placeholder = Self::initial_workspace(owner);
+                if let Some(choice) = data.get("shortcut") {
+                    placeholder["shortcut"] = choice.clone();
+                }
+                if data != placeholder {
                     return Err("Ya hay datos. Abre sin importar de nuevo.");
                 }
             }
             sync::parse_profiles(&config)?;
+            let shortcut = data.get("shortcut").cloned();
             data = json!({"version":1,"profiles":config,"state":{}});
+            if let Some(choice) = shortcut {
+                data["shortcut"] = choice;
+            }
             store.save(&data)?;
         } else if data == json!({}) {
             data = Self::initial_workspace(&identity()?);
@@ -525,6 +533,19 @@ impl Desk {
     }
     fn key(&self, slot: usize) -> String {
         state_key(&self.data, &self.routes[slot])
+    }
+    pub fn shortcut(&self) -> usize {
+        self.data["shortcut"].as_u64().unwrap_or(0) as usize
+    }
+    pub fn set_shortcut(&mut self, choice: usize) -> Result<()> {
+        let old = self.shortcut();
+        self.data["shortcut"] = json!(choice);
+        self.dirty = true;
+        if let Err(reason) = self.flush() {
+            self.data["shortcut"] = json!(old);
+            return Err(reason);
+        }
+        Ok(())
     }
     pub fn flush(&mut self) -> Result<()> {
         if self.dirty {
@@ -698,6 +719,32 @@ impl Desk {
         let mut item = self.data["state"][&key].clone();
         item["files"] = json!(next);
         self.commit(&key, item)
+    }
+    pub fn working(&self) -> bool {
+        self.routes.iter().enumerate().any(|(slot, _)| {
+            self.enabled(slot)
+                && !self.uncertain(slot)
+                && (self.pending_text(slot).is_some() || self.queued(slot))
+        })
+    }
+    pub fn needs_review(&self) -> bool {
+        self.error
+            || self.routes.iter().enumerate().any(|(slot, _)| {
+                let pending = &self.data["state"][self.key(slot)]["pending"];
+                pending.is_object() && (pending["hold"] == true || !self.enabled(slot))
+            })
+    }
+    pub fn completed(&self, owner: usize, history: &History) -> bool {
+        self.routes.iter().enumerate().any(|(slot, (i, id))| {
+            if *i != owner || !self.enabled(slot) || self.uncertain(slot) {
+                return false;
+            }
+            let pending = &self.data["state"][self.key(slot)]["pending"];
+            pending.is_object()
+                && history.get(id).is_some_and(|turns| {
+                    outbox::receipt(pending, turns) == outbox::Receipt::Completed
+                })
+        })
     }
     pub fn uncertain(&self, slot: usize) -> bool {
         self.enabled(slot) && self.data["state"][self.key(slot)]["pending"]["hold"] == true
@@ -1374,6 +1421,25 @@ mod tests {
         cleanup(root, d)
     }
     #[test]
+    fn close_distinguishes_live_work_from_review_and_old_replies() {
+        let (root, mut d, req) = queued_fixture("tray");
+        assert!(d.working());
+        assert!(!d.needs_review());
+        let rows = outbox::turns(
+            &json!({"data":[{"id":"t","status":"completed","clientTurnId":req.client,"items":[]}]}),
+        );
+        let history = History::from([(ID.into(), rows)]);
+        assert!(d.completed(0, &history));
+        assert!(!d.completed(1, &history));
+        d.observe(0, None);
+        assert!(!d.working());
+        assert!(d.needs_review());
+        d.observe(0, Some(history.clone()));
+        assert!(!d.completed(0, &history));
+        assert!(!d.needs_review());
+        cleanup(root, d);
+    }
+    #[test]
     fn queue_promoted_once_after_receipt() {
         let (root, mut d, req) = queued_fixture("promote");
         d.response(0, ID, &req.client, State::Accepted("queue-1".into()));
@@ -1796,6 +1862,24 @@ mod tests {
         assert!(d.queued(0));
         assert_eq!(d.fields(0, false).0, "third");
         cleanup(root, d);
+    }
+    #[test]
+    fn shortcut_survives_restart_and_failed_change() {
+        let root = env::temp_dir().join(format!("CodexKeep-shortcut-{}", std::process::id()));
+        let (_, mut d) = Desk::load(&root, Some(json!([profile(&root, "test")]))).unwrap();
+        assert_eq!(d.shortcut(), 0);
+        d.set_shortcut(2).unwrap();
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        assert_eq!(d.shortcut(), 2);
+        fs::write(root.join("workspace.dpapi"), b"corrupt").unwrap();
+        assert!(d.set_shortcut(1).is_err());
+        assert_eq!(d.shortcut(), 2);
+        drop(d);
+        for f in ["workspace.dpapi", "workspace.lock"] {
+            fs::remove_file(root.join(f)).unwrap()
+        }
+        fs::remove_dir(root).unwrap();
     }
     #[test]
     fn failed_storage_blocks_dispatch() {

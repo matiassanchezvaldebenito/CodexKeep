@@ -70,6 +70,9 @@ impl Drop for Reader {
     }
 }
 impl Reader {
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
     pub fn open(exe: &Path) -> Result<Self> {
         Self::profile(exe, None)
     }

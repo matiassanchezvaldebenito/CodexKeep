@@ -18,6 +18,14 @@ En **Añadir chat**, comprueba la cuenta y pulsa **Nuevo chat en carpeta…**. E
 
 Si se interrumpe la operación, busca primero el chat por carpeta en Codex. Puede haberse creado aunque CodexKeep no haya podido incorporarlo. La aplicación no repite la creación automáticamente.
 
+### Bandeja de Windows
+
+En el modo interactivo, haz doble clic en el icono para volver a la ventana. Con el botón derecho puedes ocultarla, elegir un atajo global o consultar **Diagnóstico local**. El atajo empieza desactivado y la elección se guarda en el espacio cifrado. El diagnóstico muestra memoria actual y tiempo acumulado de CPU de la aplicación y de cada servidor de Codex, sin guardar un registro.
+
+Si cierras durante un envío, la aplicación puede permanecer en la bandeja hasta que se confirme el resultado. Si vuelves a mostrarla, se cancela el cierre pendiente. Los avisos de respuesta omiten el contenido del chat y dependen de la configuración de Windows.
+
+**Iniciar con Windows** aparece para una única cuenta predeterminada, sin `CODEX_HOME` personalizado, si ambas rutas son locales y compatibles. Al activarlo se guardan las dos rutas de ejecutables en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` bajo `CodexKeepNative`. Desactívalo antes de mover la aplicación o cambiar la ruta de Codex. Si la entrada apunta a otra instalación, el menú la omite.
+
 ### Importación inicial opcional
 
 Para abrir un conjunto predefinido en la primera ejecución, prepara un archivo JSON privado fuera del repositorio con un arreglo de uno a seis identificadores de hilos dedicados a ensayos. Para varias cuentas, usa en su lugar el arreglo de perfiles descrito al final. El archivo no debe contener contraseñas ni tokens. La importación verifica la identidad y la existencia de los hilos. Los identificadores del archivo de entrada siguen siendo privados y la aplicación no modifica ese archivo.
@@ -80,7 +88,7 @@ Los cambios de borrador se guardan cada 300 ms si hay cambios y al cerrar normal
 
 La instrucción adicional solo se libera si el último turno coincide con el pendiente y está completado. Una interrupción provisional sin fecha de término mantiene la espera. Tras reiniciar, perder conexión o detectar un fallo, la aplicación devuelve la instrucción al borrador por delante del texto que estabas escribiendo. No cambia de cuenta para enviarla.
 
-Quedan pendientes la administración de perfiles desde la interfaz, el modo directo, la interrupción de turnos activos y la bandeja del sistema. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
+Quedan pendientes la administración de perfiles desde la interfaz, el modo directo y la interrupción de turnos activos. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
 
 La comprobación opcional --check-live requiere dos argumentos adicionales, la ruta absoluta de codex.exe y la de un archivo privado con seis identificadores de hilos de ensayo distintos, uno por línea. Solo realiza una consulta de cuota y lee hasta cuatro turnos recientes por hilo. Ejecuta desde una carpeta de prueba. check.log contiene contadores y estado de la comprobación. No incluir el archivo de identificadores en Git.
 

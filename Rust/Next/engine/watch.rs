@@ -14,6 +14,10 @@ use crate::{
     sync::{self, Guard, Profile, Snapshot},
     GetDlgItem, Messages, SetWindowTextW,
 };
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    Arc,
+};
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
@@ -40,6 +44,7 @@ enum Update {
     Unchanged,
 }
 struct Worker {
+    pid: Arc<AtomicU32>,
     commands: Sender<Command>,
     join: thread::JoinHandle<()>,
 }
@@ -77,6 +82,8 @@ fn spawn(
     let check = mode == "--check-watch";
     let monitor = matches!(mode, "--soak" | "--check-soak");
     let (commands, rx) = mpsc::channel();
+    let pid = Arc::new(AtomicU32::new(0));
+    let current = pid.clone();
     let join = thread::spawn(move || {
         let mut guard = Guard::new(&profile);
         guard.hidden = hidden;
@@ -91,6 +98,7 @@ fn spawn(
             let result = (|| {
                 if rpc.is_none() {
                     let mut reader = Reader::profile(&exe, profile.home.as_deref())?;
+                    current.store(reader.pid(), Ordering::Relaxed);
                     reader.windows = windows.clone();
                     rpc = Some(reader);
                 }
@@ -122,6 +130,7 @@ fn spawn(
                     }
                 }
                 Err(e) => {
+                    current.store(0, Ordering::Relaxed);
                     rpc = None;
                     previous = None;
                     failures = (failures + 1).min(5);
@@ -204,6 +213,7 @@ fn spawn(
                         .and_then(|r| crate::create::create(r, &profile, &folder));
                     if result.is_err() {
                         // Drop a potentially subscribed writer. Never replay thread/start.
+                        current.store(0, Ordering::Relaxed);
                         rpc = None;
                         previous = None;
                     }
@@ -272,7 +282,11 @@ fn spawn(
             }
         }
     });
-    Worker { commands, join }
+    Worker {
+        pid,
+        commands,
+        join,
+    }
 }
 struct Panel {
     account: Account,
@@ -522,6 +536,7 @@ unsafe fn pump(
     workers: &[Worker],
     mut monitor: Option<crate::soak::Test>,
     mut desk: Option<&mut Desk>,
+    startup: Option<crate::startup::Startup>,
 ) -> Result<String> {
     let mut msg = Msg::default();
     let mut rounds = 0;
@@ -536,7 +551,53 @@ unsafe fn pump(
     let mut retry_metadata = std::time::Instant::now();
     let mut identity_epochs = vec![0u64; workers.len()];
     let mut checking = std::collections::HashSet::new();
+    let mut tray = if let Some(d) = desk.as_ref() {
+        crate::tray::Tray::new(hwnd, startup, d.shortcut())
+    } else {
+        None
+    };
+    let mut exit_when_idle = false;
     while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+        if let Some(icon) = tray.as_mut() {
+            if exit_when_idle && IsWindowVisible(hwnd) != 0 {
+                exit_when_idle = false;
+            }
+            match icon.handle(&msg) {
+                crate::tray::Action::Pass => {}
+                crate::tray::Action::Handled => continue,
+                crate::tray::Action::Report => {
+                    let ids: Vec<_> = workers
+                        .iter()
+                        .map(|w| w.pid.load(Ordering::Relaxed))
+                        .collect();
+                    let text: Vec<_> = crate::diagnostics::report(&ids)
+                        .encode_utf16()
+                        .chain([0])
+                        .collect();
+                    let title: Vec<_> = "CodexKeep · Diagnóstico local"
+                        .encode_utf16()
+                        .chain([0])
+                        .collect();
+                    MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), 64);
+                    continue;
+                }
+                crate::tray::Action::Shortcut(index) => {
+                    if let Some(d) = desk.as_mut() {
+                        if let Err(reason) = d.set_shortcut(index) {
+                            icon.select(d.shortcut());
+                            warn(hwnd, reason);
+                        }
+                    }
+                    continue;
+                }
+                crate::tray::Action::Exit => {
+                    // Reuse normal close and flush. The tray must never skip
+                    // saving a draft or shut down a worker mid-request.
+                    PostMessageW(hwnd, 0x10, 0, 0);
+                    continue;
+                }
+            }
+        }
         if msg.0 != hwnd || msg.1 != UPDATE {
             if let Some(window) = picker.as_mut() {
                 match window.handle(&mut msg) {
@@ -793,11 +854,27 @@ unsafe fn pump(
                             let _ = workers[*i].commands.send(Command::Open(id.clone()));
                         }
                         "closing" => {
-                            if d.flush().is_ok() {
+                            if let Err(reason) = d.flush() {
+                                if let Some(icon) = tray.as_ref() {
+                                    icon.show();
+                                }
+                                warn(hwnd, reason);
+                                repaint = true;
+                            } else if d.working() || !checking.is_empty() {
+                                if let Some(icon) = tray.as_ref().filter(|icon| icon.hide()) {
+                                    exit_when_idle = true;
+                                    icon.notify("pending");
+                                } else {
+                                    warn(
+                                        hwnd,
+                                        "Hay tareas pendientes. Vuelve a cerrar cuando terminen.",
+                                    );
+                                }
+                            } else {
+                                drop(tray.take());
                                 native::destroy_matrix();
                                 return Ok(String::new());
                             }
-                            repaint = true
                         }
                         _ => {}
                     }
@@ -814,6 +891,17 @@ unsafe fn pump(
                     let _ = d.flush();
                     repaint |= old != d.error;
                     if poll_after_dispatch(hwnd, &msg) {
+                        if exit_when_idle && checking.is_empty() {
+                            if d.needs_review() {
+                                exit_when_idle = false;
+                                if let Some(icon) = tray.as_ref() {
+                                    icon.show();
+                                }
+                            } else if !d.working() {
+                                exit_when_idle = false;
+                                PostMessageW(hwnd, 0x10, 0, 0);
+                            }
+                        }
                         repaint |= branches.refresh(d);
                         // Older imports lack a directory. Allow another lookup
                         // after a failed read even when snapshots stay identical.
@@ -850,6 +938,12 @@ unsafe fn pump(
         let update = match update {
             Update::Checked(target, outcome) => {
                 use crate::withdraw::Outcome;
+                if exit_when_idle {
+                    exit_when_idle = false;
+                    if let Some(icon) = tray.as_ref() {
+                        icon.show();
+                    }
+                }
                 checking.remove(&(i, target.client.clone()));
                 let Some(d) = desk.as_deref_mut() else {
                     continue;
@@ -975,6 +1069,11 @@ unsafe fn pump(
                                 && d.pending_text(slot).is_some()
                         })
                         .collect();
+                    if !exit_when_idle && d.completed(i, h) {
+                        if let Some(icon) = tray.as_ref() {
+                            icon.reply();
+                        }
+                    }
                     d.observe(i, Some(h.clone()));
                     for slot in waiting {
                         if let Ok(req) = d.prepare_queued(slot) {
@@ -991,7 +1090,19 @@ unsafe fn pump(
                     requested_metadata.retain(|route| route.0 != i);
                     d.observe(i, None)
                 }
-                Update::Sent(id, client, state) => d.response(i, id, client, state.clone()),
+                Update::Sent(id, client, state) => {
+                    d.response(i, id, client, state.clone());
+                    if exit_when_idle && matches!(state, State::NotSent | State::WrongOwner) {
+                        exit_when_idle = false;
+                        if let Some(icon) = tray.as_ref() {
+                            icon.show();
+                        }
+                        warn(
+                            hwnd,
+                            "No se envió el mensaje. Revisa el borrador y la cuenta.",
+                        );
+                    }
+                }
                 _ => {}
             }
             if matches!(
@@ -1104,6 +1215,11 @@ pub unsafe fn run(
     );
     paint(hwnd, &panels, desk.as_ref())?;
     let (tx, rx) = mpsc::channel();
+    let startup = if desk.is_some() && profiles.len() == 1 && profiles[0].home.is_none() {
+        crate::startup::Startup::new(&exe)
+    } else {
+        None
+    };
     let workers = profiles
         .into_iter()
         .enumerate()
@@ -1128,6 +1244,7 @@ pub unsafe fn run(
         &workers,
         monitor,
         desk.as_mut(),
+        startup,
     );
     desk::activate(false);
     for w in &workers {
@@ -1283,6 +1400,7 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
         assert!(rendered.find("draft B").unwrap() < rendered.find("title A").unwrap());
         let (stop, commands) = mpsc::channel();
         let workers = [Worker {
+            pid: Default::default(),
             commands: stop,
             join: thread::spawn(|| {}),
         }];
@@ -1364,6 +1482,7 @@ fn add_to_earlier_profile_preserves_neighbor_and_routes_reads() {
         });
         let (commands, rx) = mpsc::channel();
         workers.push(Worker {
+            pid: Default::default(),
             commands,
             join: thread::spawn(|| {}),
         });
