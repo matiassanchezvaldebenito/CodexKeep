@@ -29,6 +29,7 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
                 | "more"
                 | "resolve"
                 | "open"
+                | "move"
                 | "rename"
                 | "note"
         )
@@ -71,6 +72,8 @@ pub struct Desk {
     data: Value,
     // Fixed routing for this window, derived solely from the encrypted profile list.
     pub routes: Vec<(usize, String)>,
+    // Display positions map to stable slots. Worker replies never use positions.
+    order: Vec<usize>,
     active: Vec<bool>,
     recent: Vec<History>,
     pub more: Vec<std::collections::HashSet<String>>,
@@ -127,7 +130,55 @@ fn restore_queue(item: &mut Value) {
         item["queued"] = Value::Null;
     }
 }
+fn display_order(data: &Value, count: usize) -> Result<Vec<usize>> {
+    let Some(saved) = data.get("order") else {
+        return Ok((0..count).collect());
+    };
+    let order: Vec<usize> =
+        serde_json::from_value(saved.clone()).map_err(|_| "Orden de cuadros no válido")?;
+    if order.len() != count || !(0..count).all(|i| order.contains(&i)) {
+        return Err("Orden de cuadros no válido");
+    }
+    Ok(order)
+}
 impl Desk {
+    pub fn position_of(&self, slot: usize) -> usize {
+        self.order
+            .iter()
+            .position(|s| *s == slot)
+            .expect("validated display order")
+    }
+    pub fn slot_at(&self, position: usize) -> Option<usize> {
+        self.order.get(position).copied()
+    }
+    pub fn move_card(&mut self, from: usize, to: usize) -> Result<()> {
+        if from >= self.order.len() || to >= self.order.len() {
+            return Err("Posición no válida");
+        }
+        if from == to {
+            return Ok(());
+        }
+        let mut next = self.order.clone();
+        let slot = next.remove(from);
+        next.insert(to, slot);
+        let previous = self
+            .data
+            .as_object_mut()
+            .unwrap()
+            .insert("order".into(), json!(next));
+        self.dirty = true;
+        if let Err(error) = self.flush() {
+            match previous {
+                Some(old) => self.data["order"] = old,
+                None => {
+                    self.data.as_object_mut().unwrap().remove("order");
+                }
+            }
+            return Err(error);
+        }
+        self.order = next;
+        Ok(())
+    }
     pub fn load(root: &Path, init: Option<Value>) -> Result<(Vec<Profile>, Self)> {
         let store = Vault::open(root)?;
         let mut data = store.load()?;
@@ -144,6 +195,8 @@ impl Desk {
         }
         let profiles = sync::parse_profiles(&data["profiles"])?;
         // A queue can be promoted only in the session that created it.
+        let count = profiles.iter().map(|p| p.ids.len()).sum();
+        let order = display_order(&data, count)?;
         let mut recovered = false;
         for item in data["state"].as_object_mut().unwrap().values_mut() {
             if !item["queued"].is_null() {
@@ -174,6 +227,7 @@ impl Desk {
                 store,
                 data,
                 routes,
+                order,
                 active: vec![false; n],
                 recent: vec![History::new(); n],
                 more: vec![Default::default(); n],
@@ -667,6 +721,55 @@ mod tests {
         assert_eq!(d.pending_text(0), None);
         assert_eq!(d.fields(0, false).0, "third");
         cleanup(root, d);
+    }
+    #[test]
+    fn order_requires_a_complete_permutation() {
+        assert_eq!(display_order(&json!({}), 3).unwrap(), [0, 1, 2]);
+        assert_eq!(
+            display_order(&json!({"order":[2,0,1]}), 3).unwrap(),
+            [2, 0, 1]
+        );
+        for bad in [
+            json!([0, 0, 1]),
+            json!([0, 1]),
+            json!([0, 1, 3]),
+            json!(null),
+        ] {
+            assert!(display_order(&json!({"order":bad}), 3).is_err());
+        }
+    }
+    #[test]
+    fn moving_between_accounts_preserves_delivery_and_restart() {
+        let (root, mut d, req) = queued_fixture("order");
+        d.set_detail(0, Detail::Note, "only A").unwrap();
+        d.move_card(0, 1).unwrap();
+        let first = d.slot_at(0).unwrap();
+        assert_eq!(d.fields(first, false).0, "neighbor");
+        assert_eq!(d.detail(first, Detail::Note), Some(""));
+        let other = d.prepare(first, "neighbor").unwrap();
+        assert_ne!(other.owner, req.owner);
+        assert_eq!(other.thread, req.thread);
+        d.response(1, ID, &other.client, State::NotSent);
+        delivered(&mut d, &req);
+        let second = d.slot_at(1).unwrap();
+        let next = d.prepare_queued(second).unwrap();
+        assert_eq!(next.owner, req.owner);
+        assert_eq!(next.text, "second");
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        for i in 0..2 {
+            d.observe(i, Some(recent()));
+        }
+        assert_eq!(d.slot_at(0), Some(first));
+        assert_eq!(d.slot_at(1), Some(second));
+        assert_eq!(d.fields(first, false).0, "neighbor");
+        assert_eq!(d.fields(second, false).0, "third");
+        assert_eq!(d.detail(second, Detail::Note), Some("only A"));
+        assert!(d.move_card(0, 2).is_err());
+        fs::write(root.join("workspace.dpapi"), b"corrupt").unwrap();
+        assert!(d.move_card(1, 0).is_err());
+        assert_eq!(d.slot_at(0), Some(first));
+        cleanup(root, d)
     }
     #[test]
     fn private_details_follow_owner_and_never_enter_requests() {

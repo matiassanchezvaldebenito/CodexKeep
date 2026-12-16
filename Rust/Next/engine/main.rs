@@ -55,12 +55,19 @@ fn append_card(
     messages: &Messages,
     status: &str,
 ) {
+    let fields = card_fields(accounts, owner, key, status);
+    append_messages(data, &fields, messages);
+}
+fn card_fields(accounts: &[Account], owner: usize, key: &str, status: &str) -> Vec<String> {
     let mut fields = vec![String::new(); 18];
     fields[0] = clean(key);
     fields[1] = format!("Hilo {}", key);
     fields[2] = status.into();
     fields[3] = "Solo lectura".into();
     fields[17] = clean(&limits::pane(accounts, owner));
+    fields
+}
+fn append_messages(data: &mut String, fields: &[String], messages: &Messages) {
     data.push_str(&format!("C\t{}\n", fields.join("\t")));
     for (user, t) in messages {
         data.push_str(if *user { "U\t" } else { "A\t" });

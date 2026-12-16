@@ -12,6 +12,12 @@ El [control de identidad](../Rust/Next/engine/sync.rs) verifica el usuario y el 
 
 La [cuota disponible](../Rust/Next/engine/limits.rs) pertenece a la cuenta. Con una cuenta se muestra en el encabezado. Con varias se repite en cada cuadro de la cuenta correspondiente. Dos cuadros del mismo perfil comparten ese límite.
 
+## Orden y destino de los mensajes
+
+El orden visible se guarda como una permutación de los cuadros importados. Las acciones del usuario se traducen de la posición visible al cuadro de origen. Las respuestas de Codex se asocian por perfil e hilo, incluso si el usuario movió el cuadro mientras esperaba una respuesta.
+
+El cliente valida el orden al abrir el archivo cifrado. Los espacios guardados antes de esta función usan el orden de importación. Al cambiar de hilo en un editor de Windows, se limpia el historial de deshacer del control para evitar que aparezca texto del chat anterior.
+
 ## Del borrador a la confirmación
 
 1. El [estado de la ventana](../Rust/Next/engine/desk.rs) asocia cada cuadro con el usuario, el espacio de trabajo y el hilo. Antes de enviar, comprueba el borrador y guarda un pendiente cifrado con un identificador nuevo y la referencia al turno anterior.

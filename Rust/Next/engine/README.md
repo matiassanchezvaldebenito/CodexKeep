@@ -14,6 +14,10 @@ Desde Rust/Next, en la primera apertura ejecuta ./Start-CodexKeep.ps1 -Import <r
 
 Enter envía texto real y Mayús + Enter inserta una línea. El turno puede consumir cuota y ejecutar herramientas en Codex. Cada cuadro admite un envío pendiente y una instrucción adicional en cola. Mientras se procesa el primero, escribe el segundo y pulsa Enter. Puedes seguir escribiendo otro borrador. Para retirar el segundo antes de su envío usa Recuperar mensaje en cola. La cola de Desktop necesita que la cuenta correspondiente esté activa. En el perfil predeterminado, si el mensaje permanece en cola, CodexKeep intenta abrir el mismo hilo en Desktop. Para perfiles con directorio propio no se abre el enlace global de Windows porque ese enlace no permite seleccionar la cuenta. Abre el hilo desde la sesión correspondiente.
 
+## Orden de los cuadros
+
+En el modo interactivo, arrastra el encabezado de un cuadro y suéltalo sobre otro para moverlo a esa posición. Al volver a abrir CodexKeep se conserva el orden. Cada hilo mantiene su cuenta, historial, borrador, nota y cola. Si no se puede guardar el cambio, la distribución anterior se conserva.
+
 ## Títulos y notas locales
 
 En el menú de cada cuadro, **Renombrar** cambia el título solo en CodexKeep. Para volver al nombre de origen deja el campo vacío y guarda. El título admite una línea de hasta 140 unidades UTF-16.
@@ -22,7 +26,7 @@ En el menú de cada cuadro, **Renombrar** cambia el título solo en CodexKeep. P
 
 ## Protección y límites
 
-El almacenamiento local usa Windows DPAPI para el usuario actual en %LOCALAPPDATA%/CodexKeep/Native. Guarda la configuración, el orden importado, títulos locales, notas privadas, borradores y envíos pendientes. Las claves incluyen usuario de Codex, espacio de trabajo e hilo. Las credenciales y el historial permanecen bajo control de Codex. Los perfiles de la 1.2 y del híbrido permanecen separados. No hay importación automática de esos perfiles.
+El almacenamiento local usa Windows DPAPI para el usuario actual en %LOCALAPPDATA%/CodexKeep/Native. Guarda la configuración, el orden de los cuadros, títulos locales, notas privadas, borradores y envíos pendientes. Las claves incluyen usuario de Codex, espacio de trabajo e hilo. Las credenciales y el historial permanecen bajo control de Codex. Los perfiles de la 1.2 y del híbrido permanecen separados. No hay importación automática de esos perfiles.
 
 Los cambios de borrador se guardan cada 300 ms si hay cambios y al cerrar normalmente. Antes de solicitar un envío se confirma el guardado cifrado mediante sustitución atómica. Un fallo de guardado bloquea el envío. Si se desconoce el resultado se conserva el pendiente sin reenvío automático. Se busca el identificador del mensaje en los últimos cuatro turnos. Si Codex lo omite, solo se acepta una coincidencia exacta y única posterior al turno de referencia cuando se confirmó la entrada en la cola. En caso de duda revisa el hilo en Codex. Si queda un envío ambiguo, selecciona Revisar envío. Puedes abrir el hilo en el perfil predeterminado o recuperar el texto en el borrador tras comprobarlo. Recuperar no envía nada. Revisa el texto completo antes de pulsar Enter.
 

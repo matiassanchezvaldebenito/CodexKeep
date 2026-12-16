@@ -184,85 +184,77 @@ impl Panel {
         }
     }
 }
-fn frame(panels: &[Panel]) -> String {
+fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
     let accounts = panels.iter().map(|p| p.account.clone()).collect::<Vec<_>>();
-    let mut data = String::new();
-    for (owner, p) in panels.iter().enumerate() {
-        // Slots are fixed for the duration of this watcher. No session IDs enter the UI.
-        for (slot, (_, m)) in p.chats.iter().enumerate() {
-            let key = format!("{}.{}", owner + 1, slot + 1);
-            crate::append_card(&mut data, &accounts, owner, &key, m, p.status);
-        }
-    }
-    format!(
-        "Solo lectura\t0\t{}\n{data}",
+    let title = match desk {
+        Some(d) if d.error => "Error al guardar",
+        Some(_) => "CodexKeep",
+        None => "Solo lectura",
+    };
+    let mut text = format!(
+        "{title}\t0\t{}\n",
         crate::clean(crate::limits::header(&accounts))
-    )
+    );
+    let cards = panels
+        .iter()
+        .enumerate()
+        .flat_map(|(owner, p)| {
+            p.chats
+                .iter()
+                .enumerate()
+                .map(move |(local, (_, m))| (owner, local, m))
+        })
+        .collect::<Vec<_>>();
+    for position in 0..cards.len() {
+        let slot = desk.and_then(|d| d.slot_at(position)).unwrap_or(position);
+        let (owner, local, m) = cards[slot];
+        // The native layer uses this key to preserve focus and clear stale undo buffers.
+        let key = format!("{}.{}", owner + 1, local + 1);
+        let mut fields = crate::card_fields(&accounts, owner, &key, panels[owner].status);
+        if let Some(d) = desk {
+            let (draft, status, pending) = d.fields(slot, !d.enabled(slot));
+            let (owner, id) = &d.routes[slot];
+            fields[10] = u8::from(d.enabled(slot) && d.more[*owner].contains(id)).to_string();
+            fields[3] = if !d.error && (d.queued(slot) || d.uncertain(slot)) {
+                String::new()
+            } else {
+                status.into()
+            };
+            if let Some(text) = d.pending_text(slot) {
+                fields[2] = format!(
+                    "Pendiente · {}",
+                    crate::clean(
+                        &text
+                            .replace(['\r', '\n'], " ")
+                            .chars()
+                            .take(120)
+                            .collect::<String>()
+                    )
+                );
+            }
+            if let Some(alias) = d.detail(slot, Detail::Alias).filter(|v| !v.is_empty()) {
+                fields[1] = crate::clean(alias);
+            }
+            // Only the presence flag belongs in the render protocol.
+            if d.detail(slot, Detail::Note).is_some_and(|v| !v.is_empty()) {
+                fields[5] = "1".into();
+            }
+            fields[4] = crate::clean(draft);
+            fields[6] = u8::from(pending && !d.uncertain(slot)).to_string();
+            fields[11] = u8::from(d.queued(slot)).to_string();
+            fields[12] = u8::from(d.uncertain(slot)).to_string();
+        }
+        crate::append_messages(&mut text, &fields, m);
+    }
+    text
 }
 unsafe fn paint(hwnd: H, panels: &[Panel], desk: Option<&Desk>) -> Result<()> {
-    let mut text = frame(panels);
-    if let Some(d) = desk {
-        let mut out = format!(
-            "{}\t0\t{}\n",
-            if d.error {
-                "Error al guardar"
-            } else {
-                "CodexKeep"
-            },
-            if panels.len() == 1 {
-                &panels[0].account.quota
-            } else {
-                ""
-            }
-        );
-        let mut slot = 0;
-        for line in text.lines().skip(1) {
-            if line.starts_with("C\t") {
-                let mut fields: Vec<_> = line.split('\t').map(str::to_owned).collect();
-                let (draft, status, pending) = d.fields(slot, !d.enabled(slot));
-                let (owner, id) = &d.routes[slot];
-                fields[11] = u8::from(d.enabled(slot) && d.more[*owner].contains(id)).to_string();
-                fields[4] = if !d.error && (d.queued(slot) || d.uncertain(slot)) {
-                    String::new()
-                } else {
-                    status.into()
-                };
-                if let Some(text) = d.pending_text(slot) {
-                    fields[3] = format!(
-                        "Pendiente · {}",
-                        crate::clean(
-                            &text
-                                .replace(['\r', '\n'], " ")
-                                .chars()
-                                .take(120)
-                                .collect::<String>()
-                        )
-                    );
-                }
-                if let Some(alias) = d.detail(slot, Detail::Alias).filter(|v| !v.is_empty()) {
-                    fields[2] = crate::clean(alias);
-                }
-                // Only the presence flag belongs in the render protocol.
-                if d.detail(slot, Detail::Note).is_some_and(|v| !v.is_empty()) {
-                    fields[6] = "1".into();
-                }
-                fields[5] = crate::clean(draft);
-                fields[7] = u8::from(pending && !d.uncertain(slot)).to_string();
-                fields[12] = u8::from(d.queued(slot)).to_string();
-                fields[13] = u8::from(d.uncertain(slot)).to_string();
-                out.push_str(&fields.join("\t"));
-                slot += 1;
-            } else {
-                out.push_str(line)
-            }
-            out.push('\n');
-        }
-        text = out;
-    }
+    let text = frame(panels, desk);
     let data: Vec<_> = text.encode_utf16().chain([0]).collect();
     native::update_matrix(data.as_ptr());
-    for (idx, (_, items)) in panels.iter().flat_map(|p| p.chats.iter()).enumerate() {
-        let readonly = !desk.is_some_and(|d| d.enabled(idx));
+    for (slot, (_, items)) in panels.iter().flat_map(|p| p.chats.iter()).enumerate() {
+        let idx = desk.map_or(slot, |d| d.position_of(slot));
+        let readonly = !desk.is_some_and(|d| d.enabled(slot));
         if native::inspect_matrix(idx, 7) != items.len() as i32
             || native::inspect_matrix(idx, 8) != items.iter().filter(|(u, _)| *u).count() as i32
             || SendMessageW(GetDlgItem(hwnd, 100 + idx as i32), 0xcf, readonly as H, 0) == 0
@@ -302,9 +294,19 @@ unsafe fn pump(
             DispatchMessageW(&msg);
             if let Some(d) = desk.as_deref_mut() {
                 let mut repaint = false;
-                for (action, index, text) in desk::actions() {
+                // Every event in this batch came from the same screen layout.
+                let mut movement = None;
+                for (action, position, text) in desk::actions() {
+                    let index = match d.slot_at(position) {
+                        Some(slot) => slot,
+                        None if action == "closing" => position,
+                        None => continue,
+                    };
                     match action.as_str() {
                         "draft" => d.draft(index, text),
+                        "move" if editor.is_none() => {
+                            movement = text.parse::<usize>().ok().map(|to| (position, to));
+                        }
                         "note" | "rename" if editor.is_none() => {
                             let field = if action == "note" {
                                 Detail::Note
@@ -382,6 +384,10 @@ unsafe fn pump(
                         }
                         _ => {}
                     }
+                }
+                if let Some((from, to)) = movement {
+                    let _ = d.move_card(from, to);
+                    repaint = true;
                 }
                 if msg.1 == 0x113 {
                     let old = d.error;
@@ -599,16 +605,92 @@ fn two_profiles_same_id_live_updates() {
     };
     panels[0].apply(event("partial", "70%"));
     panels[1].apply(event("neighbor", "30%"));
-    let initial = frame(&panels);
+    let initial = frame(&panels, None);
     assert!(!initial.contains("synthetic-private-id"));
     assert!(initial.contains("A · 70%") && initial.contains("B · 30%"));
     let before = initial.split("\nC\t").last().unwrap();
     panels[0].apply(event("complete", "65%"));
-    let after = frame(&panels);
+    let after = frame(&panels, None);
     assert_eq!(before, after.split("\nC\t").last().unwrap());
     assert!(after.contains("complete") && !after.contains("partial"));
     panels[0].apply(Update::Locked);
-    let locked = frame(&panels);
+    let locked = frame(&panels, None);
     assert!(!locked.contains("complete") && !locked.contains("65%"));
     assert_eq!(before, locked.split("\nC\t").last().unwrap());
+}
+
+#[test]
+fn native_drag_moves_the_view_without_sharing_editor_undo() {
+    use std::{env, fs};
+    let root = env::temp_dir().join(format!("CodexKeep-drag-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let ids = [
+        "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    ];
+    let config = serde_json::json!([{"userId":"test","chatgptAccountId":"test","threads":ids}]);
+    let (_, mut d) = Desk::load(&root, Some(config)).unwrap();
+    d.observe(0, Some(History::new()));
+    d.draft(0, "draft A".into());
+    d.draft(1, "draft B".into());
+    d.set_detail(0, Detail::Alias, "title A").unwrap();
+    d.set_detail(0, Detail::Note, "private note").unwrap();
+    let panels = [Panel {
+        account: Account {
+            alias: "A".into(),
+            quota: "70%".into(),
+        },
+        chats: vec![
+            (ids[0].into(), vec![(true, "A".into())]),
+            (
+                ids[1].into(),
+                vec![(true, "B".into()), (false, "answer".into())],
+            ),
+        ],
+        status: "ok",
+    }];
+    unsafe {
+        let hwnd = native::create_matrix(receive, 1);
+        desk::activate(true);
+        paint(hwnd, &panels, Some(&d)).unwrap();
+        let edit = GetDlgItem(hwnd, 100);
+        let extra: Vec<_> = " extra\0".encode_utf16().collect();
+        SendMessageW(edit, 0xc2, 1, extra.as_ptr() as H);
+        assert_ne!(SendMessageW(edit, 0xc6, 0, 0), 0);
+        let point = |i| {
+            let x = native::inspect_matrix(i, 0) + 12;
+            let y = native::inspect_matrix(i, 1) + 12;
+            (x | (y << 16)) as H
+        };
+        SendMessageW(hwnd, 0x201, 1, point(0));
+        SendMessageW(hwnd, 0x202, 0, point(1));
+        let events = desk::actions();
+        assert!(events
+            .iter()
+            .any(|(a, i, v)| a == "move" && *i == 0 && v == "1"));
+        for (action, i, v) in events {
+            match action.as_str() {
+                "draft" => d.draft(d.slot_at(i).unwrap(), v),
+                "move" => d.move_card(i, v.parse().unwrap()).unwrap(),
+                _ => panic!("unexpected action"),
+            }
+        }
+        paint(hwnd, &panels, Some(&d)).unwrap();
+        assert_eq!(native::inspect_matrix(0, 7), 2);
+        assert_eq!(native::inspect_matrix(1, 7), 1);
+        assert_eq!(SendMessageW(edit, 0xc6, 0, 0), 0);
+        let mut text = [0u16; 32];
+        let n = SendMessageW(edit, 13, 32, text.as_mut_ptr() as H);
+        assert_eq!(String::from_utf16(&text[..n as usize]).unwrap(), "draft B");
+        let rendered = frame(&panels, Some(&d));
+        assert!(!rendered.contains("private note"));
+        assert!(rendered.find("draft B").unwrap() < rendered.find("title A").unwrap());
+        desk::activate(false);
+        native::destroy_matrix();
+    }
+    drop(d);
+    for name in ["workspace.dpapi", "workspace.lock"] {
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    fs::remove_dir(root).unwrap();
 }
