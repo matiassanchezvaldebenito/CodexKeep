@@ -37,7 +37,7 @@ El mismo archivo conserva las posiciones de los cuadros retirados. Una operació
 ## Del borrador a la confirmación
 
 1. El [estado de la ventana](../Rust/Next/engine/desk.rs) asocia cada cuadro con el usuario, el espacio de trabajo y el hilo. Antes de enviar, comprueba el borrador y guarda un pendiente cifrado con un identificador nuevo y la referencia al turno anterior.
-2. El [módulo de envío](../Rust/Next/engine/outbox.rs) verifica otra vez la identidad y el hilo y solicita una entrada en la cola de Codex. La aceptación de la cola solo confirma la recepción de la solicitud.
+2. En el modo predeterminado, el [módulo de envío](../Rust/Next/engine/outbox.rs) verifica otra vez la identidad y el hilo y solicita una entrada en la cola de Codex. La aceptación de la cola solo confirma la recepción de la solicitud.
 3. Las lecturas posteriores buscan el identificador del mensaje. Si Codex lo omite, la conciliación por contenido exige una solicitud aceptada, una referencia anterior todavía visible y una única coincidencia exacta posterior sin identificador.
 4. Si el turno coincide, es el más reciente y terminó correctamente, el cliente comprueba que la cola de Codex esté vacía y que el turno completado siga siendo el último antes de enviar la instrucción adicional. Si no puede comprobarlo, recupera el borrador. Si se interrumpe la conexión, se reinicia la aplicación o el resultado es incierto, la instrucción adicional vuelve al borrador para revisión.
 
@@ -46,6 +46,8 @@ El [almacenamiento](../Rust/Next/engine/vault.rs) cifra el estado con DPAPI para
 La comparación incluye el orden de los adjuntos y sus rutas. Si Codex convierte una imagen local y omite el identificador, el cliente conserva el envío para revisión. Cada solicitud en espera pertenece a la sesión que la originó. Una desconexión invalida las solicitudes que todavía no se habían enviado.
 
 ## Retiro de mensajes en espera
+
+El [modo directo](../Rust/Next/engine/direct.rs) usa una conexión de escritura por turno. Comprueba el hilo, la cola, la identidad y la política heredada antes de solicitar el inicio. El [escritor](../Rust/Next/engine/writer.rs) correlaciona los eventos con la conexión, el hilo y el turno. Si falta el aviso final, consulta las cabeceras de los turnos recientes cada 15 segundos. Un resultado incierto requiere revisar el historial. El cliente nunca cambia automáticamente a la cola después de intentar un envío directo.
 
 El [control de la cola](../Rust/Next/engine/withdraw.rs) recorre hasta ocho páginas y exige una respuesta completa sin filas ambiguas. Contrasta el identificador generado por el cliente con el de la entrada de Codex cuando está disponible. Revisa los cuatro turnos más recientes y vuelve a comprobar la identidad antes de solicitar el retiro. Solo una confirmación positiva de Codex permite devolver el mensaje automáticamente al borrador. El cliente no reintenta una eliminación incierta.
 

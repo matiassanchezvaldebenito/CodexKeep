@@ -68,7 +68,15 @@ Pulsa el clip, arrastra archivos sobre un cuadro o pega una imagen o una selecci
 
 Enter envía el mensaje y sus adjuntos y Mayús + Enter inserta una línea. El turno puede consumir cuota y ejecutar herramientas en Codex. Cada cuadro admite un envío pendiente y una instrucción adicional en cola. Mientras se procesa el primero, escribe el segundo y pulsa Enter. Puedes seguir escribiendo otro borrador. Para retirar el segundo antes de su envío usa Recuperar mensaje en cola. La cola de Desktop necesita que la cuenta correspondiente esté activa. En el perfil predeterminado, si el mensaje permanece en cola, CodexKeep intenta abrir el mismo hilo en Desktop. Para perfiles con directorio propio no se abre el enlace global de Windows porque ese enlace no permite seleccionar la cuenta. Abre el hilo desde la sesión correspondiente.
 
-### Revisar o retirar un envío
+### Modo directo experimental
+
+Por defecto, los mensajes van a la cola de Codex. Para enviar desde el propio cliente, elige **Usar modo directo…** en el menú de un cuadro sin mensajes pendientes. El cambio afecta solo a ese hilo y a esa cuenta durante la sesión. Puedes volver a la cola desde el mismo menú. El modo directo requiere un hilo disponible, una cola vacía y una política compatible. Si falla la comprobación previa, el mensaje vuelve al borrador.
+
+**Detener turno directo…** solicita la interrupción del turno iniciado por CodexKeep en esa conexión. La instrucción adicional vuelve al borrador. Espera la confirmación antes de volver a enviar. Si se pierde la conexión, comprueba el historial real en Codex antes de recuperar el pendiente con **Revisar envío**.
+
+Las solicitudes de ejecución compatibles muestran la carpeta y el comando. Lee el comando completo antes de permitirlo una vez. Enter, Escape, cerrar el diálogo o dejar que caduque la solicitud la rechazan. El cliente no concede permisos de sesión. Usa la cola de Codex si necesitas otros tipos de autorización.
+
+### Revisar o retirar un envío de la cola
 
 Para recuperar la instrucción que todavía espera en CodexKeep, usa **Recuperar mensaje en cola**. Para retirar un mensaje que ya se envió a la cola de Codex, abre **Retirar de la cola de Codex…** y confirma. El cliente consulta la cuenta, el hilo y los identificadores del envío antes de solicitar el retiro. Si el turno ya empezó, detenlo desde Codex.
 
@@ -112,7 +120,7 @@ Los cambios de borrador se guardan cada 300 ms si hay cambios y al cerrar normal
 
 La instrucción adicional solo se libera si el último turno coincide con el pendiente y está completado. Una interrupción provisional sin fecha de término mantiene la espera. Tras reiniciar, perder conexión o detectar un fallo, la aplicación devuelve la instrucción al borrador por delante del texto que estabas escribiendo. No cambia de cuenta para enviarla.
 
-Quedan pendientes el modo directo y la interrupción de turnos activos. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
+El modo directo y la interrupción se han comprobado con un servidor simulado. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
 
 La comprobación opcional --check-live requiere dos argumentos adicionales, la ruta absoluta de codex.exe y la de un archivo privado con seis identificadores de hilos de ensayo distintos, uno por línea. Solo realiza una consulta de cuota y lee hasta cuatro turnos recientes por hilo. Ejecuta desde una carpeta de prueba. check.log contiene contadores y estado de la comprobación. No incluir el archivo de identificadores en Git.
 
@@ -124,7 +132,7 @@ El modo --watch recibe la ruta absoluta de codex.exe y un archivo privado con un
 
 Para perfiles ya autenticados, --watch-profiles recibe la ruta absoluta de codex.exe y la de un JSON privado fuera del repositorio. Se espera un arreglo de objetos con home (directorio absoluto del perfil), userId, chatgptAccountId y threads (lista de identificadores). No guardar credenciales en ese archivo. No se han validado dos sesiones reales. El programa no inicia sesión ni copia credenciales. Asigna CODEX_HOME al hijo correspondiente, evita directorios e identidades repetidos y comprueba la identidad antes y después de leer cada grupo de hilos. El archivo contiene metadatos sensibles. No se incluye en la copia pública.
 
-Cada perfil tiene un lector independiente. Consulta inicialmente hasta cuatro turnos por cuadro aproximadamente cada tres segundos. En el modo interactivo, si Codex indica que quedan turnos anteriores, pulsa **Más** o **Cargar anteriores**. La ventana de ese cuadro crece en bloques de ocho hasta un máximo de 25 turnos durante la sesión. La conciliación de envíos sigue usando solo los últimos cuatro. La cuota se consulta como máximo una vez por minuto durante una sesión estable. La desconexión conserva el historial previo y espacia los reintentos hasta 30 s. Un cambio de identidad oculta los mensajes y la cuota de ese perfil. La consulta no modifica la sesión del escritorio. Los modos --watch y --watch-profiles no procesan envíos. Quedan pendientes la gestión de cuentas desde la interfaz y la validación con dos cuentas independientes.
+Cada perfil tiene un lector independiente. Consulta inicialmente hasta cuatro turnos por cuadro aproximadamente cada tres segundos. En el modo interactivo, si Codex indica que quedan turnos anteriores, pulsa **Más** o **Cargar anteriores**. La ventana de ese cuadro crece en bloques de ocho hasta un máximo de 25 turnos durante la sesión. La conciliación de envíos sigue usando solo los últimos cuatro. La cuota se consulta como máximo una vez por minuto durante una sesión estable. La desconexión conserva el historial previo y espacia los reintentos hasta 30 s. Un cambio de identidad oculta los mensajes y la cuota de ese perfil. La consulta no modifica la sesión del escritorio. Los modos --watch y --watch-profiles no procesan envíos. Falta validar la lectura simultánea con dos cuentas independientes.
 
 
 ## Ensayo de estabilidad de solo lectura

@@ -8,12 +8,13 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 
 | Variante | Escenario | Resultado observado | Alcance |
 | --- | --- | --- | --- |
-| Nativa | Pruebas locales con Cargo | 111 aprobadas y tres pruebas de integración opcionales | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
+| Nativa | Pruebas locales con Cargo | 133 aprobadas y cuatro pruebas de integración opcionales | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
 | Nativa | Selección de conversaciones | El selector Win32 encontró un hilo de ensayo por carpeta y verificó la misma conversación al seleccionarla. | Una cuenta real, sin envíos. La búsqueda por proyecto, los cambios de cuenta y las respuestas tardías se verificaron con datos simulados. |
 | Nativa | Creación en carpeta | Se verificaron las opciones del diálogo de Windows sin mostrarlo y la protección frente a una segunda solicitud. | Las respuestas de Codex, el cambio de cuenta y los fallos de escritura se simularon. Falta comprobar la creación persistente y la reapertura en una sesión de ensayo aislada. |
 | Nativa | Repositorios por cuadro | La rama detectada desde la raíz de un repositorio real y desde una subcarpeta coincidió con `git branch --show-current`. | Se probaron con datos locales el cambio de cuenta, la persistencia de carpetas y los avisos por copia compartida. Los casos de worktree, submódulo y HEAD separado usan metadatos sintéticos. |
 | Nativa | Revisión de la cola | Se consultaron la cola y los últimos turnos de un hilo de ensayo con un identificador ficticio ausente. | La consulta real fue de solo lectura. El retiro, las respuestas incompletas y los cambios de cuenta se probaron con respuestas simuladas. |
 | Nativa | Adjuntos | Se comprobó el clic en el clip, la selección múltiple configurada en Windows, la recuperación de rutas y la conversión de un mapa de bits sintético a PNG cifrado. Alterar o intercambiar los archivos cifrados impidió su lectura. | Las pruebas no modifican el portapapeles del usuario. Faltan el recorrido manual de pegado y arrastre y la entrega real de adjuntos en un perfil de ensayo. |
+| Nativa | Modo directo experimental | Un proceso de ensayo por entrada y salida estándar simuló la pérdida de la respuesta inicial, una solicitud previa a la confirmación y la interrupción del turno. Las pruebas Win32 usaron diálogos ocultos. | El servidor de prueba carece de acceso a Codex. Faltan el envío directo real, la liberación del hilo y la comprobación en Desktop. |
 | Nativa | Administración de cuentas | El espacio cifrado conservó borradores, orden y opciones de deshacer de otros perfiles al cambiar las cuentas y reabrirlo. | Se usaron perfiles simulados, carpetas locales y respuestas de identidad de prueba. Faltan el recorrido interactivo completo y dos cuentas reales simultáneas. |
 | Nativa | Paquete portátil | Dos directorios de salida produjeron el mismo SHA-256 del ZIP. Se verificaron los tres archivos y la huella del ejecutable extraído. | Se utilizó un mismo binario de confianza y se rechazaron una versión y una huella incorrectas. Falta verificar la instalación en otro equipo. |
 | Nativa | Bandeja y diagnóstico | Se midieron la memoria y el tiempo de CPU del proceso de pruebas. El atajo elegido se recuperó tras reabrir el archivo cifrado. | Se simularon los conflictos de inicio automático y el cierre con envíos pendientes. Falta probar la interacción con el icono, el registro del atajo y el inicio de sesión en Windows. |
@@ -22,7 +23,7 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 | Nativa | Arrastre y reapertura | Al mover un cuadro se conservaron el historial y el borrador del hilo. El editor reasignado quedó sin acciones de deshacer del hilo anterior. | Se simularon eventos de ratón en una ventana Win32. Una prueba separada verificó el destino de los envíos y el orden tras reiniciar con dos perfiles sintéticos que comparten un identificador de hilo. |
 | Nativa | Títulos y notas privadas | Los botones Win32 guardaron un título Unicode y una nota multilínea que se recuperaron tras reabrir el archivo cifrado. | Pruebas locales con diálogos ocultos y perfiles sintéticos. Se verificaron el aislamiento entre perfiles, la cancelación tras un error y la exclusión de estos campos en los parámetros de envío. |
 | Nativa | Seis cuadros con una y dos cuentas simuladas | Dos controles Win32 aprobados sin cargar el runtime de .NET | La segunda cuenta es simulada. |
-| Nativa | Lectura y reconexión con Codex | Se recuperaron seis hilos con 34 mensajes en la corrida de referencia | Se interrumpió el proceso hijo del ensayo. La cantidad de mensajes depende del historial elegido. |
+| Nativa | Lectura y reconexión con Codex | Se recuperaron 1, 2, 4 y 6 hilos con 8, 14, 26 y 34 mensajes respectivamente, sin cambios de historial ni CLR. | Se interrumpió el proceso hijo del ensayo. La cantidad de mensajes depende del historial elegido. |
 | Nativa | Doble Enter y cola en una compilación instrumentada | Dos instrucciones, dos turnos completos. El cuadro vecino se mantuvo intacto y ambos borradores se recuperaron al reabrir. | Prueba de integración con una cuenta. El banco de envío no forma parte de la suite pública. |
 | Nativa | Estabilidad de solo lectura | 6,14 segundos efectivos con seis controles y sin cargar .NET | Se verificó el contador de la prueba corta. El objetivo de ocho horas sigue pendiente. |
 | Híbrida | Controles locales | 46 aprobados | Incluyen borradores por cuadro, deshacer, cola, adjuntos por ruta, historial, rama del repositorio y recuperación tras reinicio. |
@@ -76,6 +77,15 @@ Sigue las [instrucciones del motor](../Rust/Next/engine/README.md) desde una car
 
 La prueba prolongada excluye suspensiones, intervalos excesivos, minimización y muestras sin seis controles e historiales válidos. Alcanzar el tiempo objetivo no implica que toda la ejecución haya transcurrido sin incidencias.
 
+## Probar el protocolo directo sin una cuenta
+
+Desde `Rust/Next/engine`, en el mismo entorno de compilación, ejecuta los siguientes comandos. El segundo inicia el [servidor simulado](../Rust/Next/engine/examples/writer_peer.rs) como proceso hijo. No uses un filtro de pruebas más amplio con `--ignored`, ya que otras pruebas opcionales requieren una sesión de ensayo real.
+
+```powershell
+cargo build --locked --example writer_peer
+cargo test --locked direct_writer_over_stdio -- --ignored
+```
+
 ## Criterios pendientes
 
-Antes de sustituir la referencia, falta verificar dos cuentas reales, comprobar los turnos en ambas ventanas en los dos sentidos y repetir el ensayo prolongado con el motor nativo. Quedan por validar los adjuntos en una sesión de ensayo y por completar el modo directo y la interrupción de turnos activos.
+Antes de sustituir la referencia, falta verificar dos cuentas reales, comprobar los turnos en ambas ventanas en los dos sentidos y repetir el ensayo prolongado con el motor nativo. Quedan por validar en una sesión de ensayo los adjuntos, el modo directo y la interrupción de turnos activos.

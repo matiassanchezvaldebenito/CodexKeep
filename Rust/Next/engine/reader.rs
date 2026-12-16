@@ -55,7 +55,121 @@ fn expand_only_selected_thread_and_profile() {
     windows.expand("b");
     assert_eq!(windows.limit("b"), 4);
 }
+// Each writer owns one child and a bounded FIFO, distinct from the polling stream.
+static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+const MAX_DEFERRED: usize = 32;
+const MAX_EVENT: usize = 64 * 1024;
+const DISCONNECTED: &str = "Conexión directa interrumpida";
+
+#[derive(Default)]
+struct Deferred {
+    queue: std::collections::VecDeque<Value>,
+    failed: bool,
+}
+
+impl Deferred {
+    fn push(&mut self, frame: Value) -> Result<()> {
+        if self.failed || self.queue.len() >= MAX_DEFERRED {
+            self.failed = true;
+            return Err(DISCONNECTED);
+        }
+        self.queue.push_back(frame);
+        Ok(())
+    }
+
+    fn resolved(&mut self, events: &Receiver<Value>, thread: &str, turn: &str, id: &Value) -> bool {
+        // Include events received just after account/read. Preserve the FIFO
+        // for normal event handling. Fail closed on overflow or disconnect.
+        loop {
+            match events.try_recv() {
+                Ok(frame) if frame.get("method").is_some() => {
+                    if self.push(frame).is_err() {
+                        return true;
+                    }
+                }
+                Ok(_) => continue,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.failed = true;
+                    return true;
+                }
+            }
+        }
+        self.failed
+            || self.queue.iter().any(|v| {
+                v.get("id").is_none()
+                    && v["params"]["threadId"] == thread
+                    && ((v["method"] == "serverRequest/resolved"
+                        && &v["params"]["requestId"] == id)
+                        || (v["method"] == "turn/completed" && v["params"]["turn"]["id"] == turn))
+            })
+    }
+}
+
+fn writer_frame(line: &[u8]) -> Result<Option<Value>> {
+    let v: Value = serde_json::from_slice(line).map_err(|_| DISCONNECTED)?;
+    if v.get("id").is_some() {
+        // Responses can contain full history. Only server requests are deferred.
+        if v.get("method").is_some()
+            && (line.len() > MAX_EVENT
+                || !v["method"].is_string()
+                || !(v["id"].is_string() || v["id"].is_i64()))
+        {
+            return Err(DISCONNECTED);
+        }
+        return Ok(Some(v));
+    }
+    let p = &v["params"];
+    let method = &v["method"];
+    let params = match method.as_str() {
+        Some("turn/completed") => {
+            let t = &p["turn"];
+            json!({"threadId":p["threadId"],"turn":{
+                "id":t["id"],"status":t["status"],"clientTurnId":t["clientTurnId"],"completedAt":t["completedAt"]
+            }})
+        }
+        Some("serverRequest/resolved") => {
+            json!({"threadId":p["threadId"],"requestId":p["requestId"]})
+        }
+        _ => return Ok(None),
+    };
+    if params.to_string().len() > MAX_EVENT {
+        return Err(DISCONNECTED);
+    }
+    Ok(Some(json!({"method":method,"params":params})))
+}
+
+fn pump_writer(mut source: impl BufRead, tx: std::sync::mpsc::SyncSender<Value>) {
+    use std::io::Read;
+    // One 64 MiB inline image plus base64 overhead. Do not keep a large line
+    // buffer between messages or wait for an unbounded line.
+    const LIMIT: u64 = 96 * 1024 * 1024;
+    loop {
+        let mut line = Vec::new();
+        if (&mut source)
+            .take(LIMIT + 1)
+            .read_until(b'\n', &mut line)
+            .is_err()
+            || line.len() as u64 > LIMIT
+            || !line.ends_with(b"\n")
+        {
+            break;
+        }
+        let Ok(frame) = writer_frame(&line) else {
+            break;
+        };
+        drop(line);
+        if let Some(v) = frame {
+            if tx.send(v).is_err() {
+                break;
+            }
+        }
+    }
+}
+
 pub struct Reader {
+    connection: u64,
+    deferred: Option<Deferred>,
     child: Child,
     stdin: ChildStdin,
     events: Receiver<Value>,
@@ -77,7 +191,20 @@ impl Reader {
         Self::profile(exe, None)
     }
     pub fn profile(exe: &Path, home: Option<&Path>) -> Result<Self> {
-        if !exe.is_absolute() || exe.file_name().and_then(|v| v.to_str()) != Some("codex.exe") {
+        Self::connect(exe, home, false)
+    }
+    pub fn writer(exe: &Path, home: Option<&Path>) -> Result<Self> {
+        Self::connect(exe, home, true)
+    }
+    fn connect(exe: &Path, home: Option<&Path>, writer: bool) -> Result<Self> {
+        let valid = exe.file_name().and_then(|v| v.to_str()) == Some("codex.exe");
+        #[cfg(test)]
+        let valid = valid
+            || (writer
+                && exe
+                    == Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("target/debug/examples/writer_peer.exe"));
+        if !exe.is_absolute() || !valid {
             return Err("ruta de Codex");
         }
         let mut cmd = Command::new(exe);
@@ -105,6 +232,9 @@ impl Reader {
         let stdin = child.stdin.take().ok_or("stdin")?;
         let (tx, events) = sync_channel(8);
         std::thread::spawn(move || {
+            if writer {
+                return pump_writer(BufReader::new(stdout), tx);
+            }
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 let Ok(v) = serde_json::from_str::<Value>(&line) else {
@@ -116,6 +246,8 @@ impl Reader {
             }
         });
         let mut r = Self {
+            connection: NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            deferred: writer.then(Deferred::default),
             child,
             stdin,
             events,
@@ -133,6 +265,9 @@ impl Reader {
             .map_err(|_| "escritura de protocolo")
     }
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        if self.deferred.as_ref().is_some_and(|d| d.failed) {
+            return Err(DISCONNECTED);
+        }
         self.id += 1;
         // Move potentially large inline images into the request without cloning them.
         let mut envelope = json!({"id":self.id,"method":method});
@@ -145,7 +280,11 @@ impl Reader {
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .map_err(|_| "sin respuesta de Codex")?;
             if v.get("method").is_some() {
-                return Err("solicitud inesperada");
+                self.deferred
+                    .as_mut()
+                    .ok_or("solicitud inesperada")?
+                    .push(v)?;
+                continue;
             }
             if v["id"].as_u64() != Some(self.id) {
                 continue;
@@ -157,6 +296,43 @@ impl Reader {
                 .get_mut("result")
                 .map(Value::take)
                 .ok_or("respuesta incompleta");
+        }
+    }
+    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Value>> {
+        let pending = self.deferred.as_mut().ok_or(DISCONNECTED)?;
+        if pending.failed {
+            return Err(DISCONNECTED);
+        }
+        if let Some(v) = pending.queue.pop_front() {
+            return Ok(Some(v));
+        }
+        let start = Instant::now();
+        loop {
+            match self
+                .events
+                .recv_timeout(timeout.saturating_sub(start.elapsed()))
+            {
+                Ok(v) if v.get("method").is_some() => return Ok(Some(v)),
+                Ok(_) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Ok(None),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(DISCONNECTED),
+            }
+        }
+    }
+    pub fn respond(&mut self, v: Value) -> Result<()> {
+        if !self.deferred.as_ref().is_some_and(|d| !d.failed)
+            || !(v["id"].is_i64() || v["id"].is_string())
+            || v.get("method").is_some()
+            || v.get("result").is_some() == v.get("error").is_some()
+        {
+            return Err("Respuesta de servidor no válida");
+        }
+        self.write(v)
+    }
+    pub fn has_resolution(&mut self, thread: &str, turn: &str, id: &Value) -> bool {
+        match &mut self.deferred {
+            Some(pending) => pending.resolved(&self.events, thread, turn, id),
+            None => true,
         }
     }
     pub fn identity(&mut self) -> Result<(String, String)> {
@@ -341,4 +517,83 @@ fn roles_and_order() {
         [(true, "A".into()), (false, "B".into())]
     );
     assert!(history(&json!({})).is_err());
+}
+
+impl crate::direct::Rpc for Reader {
+    fn connection_id(&self) -> u64 {
+        self.connection
+    }
+    fn identity(&mut self) -> Result<crate::sync::Owner> {
+        Reader::identity(self)
+    }
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        if self.deferred.is_none() {
+            return Err("Se requiere una conexión directa");
+        }
+        match method {
+            "thread/read" | "thread/queue/list" | "thread/turns/list" | "thread/resume"
+            | "turn/start" | "turn/interrupt" | "thread/unsubscribe" | "thread/loaded/list" => {
+                Reader::call(self, method, params)
+            }
+            _ => Err("Operación directa no permitida"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod direct_tests {
+    use super::*;
+    #[test]
+    fn writer_retains_requests_and_completion_but_not_inline_content() {
+        let frames = [
+            json!({"method":"item/agentMessage/delta","params":{"delta":"ignored"}}),
+            json!({"id":7,"method":"item/tool/requestUserInput","params":{"threadId":"t"}}),
+            json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed","items":[{"type":"image","url":"private"}]}}}),
+            json!({"id":7,"result":{"ok":true}}),
+        ];
+        let wire = frames.iter().map(|v| format!("{v}\n")).collect::<String>();
+        let (tx, rx) = sync_channel(8);
+        pump_writer(wire.as_bytes(), tx);
+        let data: Vec<_> = rx.into_iter().collect();
+        assert_eq!(data.len(), 3);
+        assert_eq!(data[0], frames[1]);
+        assert_eq!(data[1]["params"]["turn"]["id"], "turn");
+        assert!(!data[1].to_string().contains("private"));
+        assert_eq!(data[2], frames[3]);
+    }
+    #[test]
+    fn resolution_matches_typed_id_and_thread_without_consuming_others() {
+        let (tx, rx) = sync_channel(8);
+        let mut inbox = Deferred::default();
+        let req = json!({"id":"42","method":"item/commandExecution/requestApproval"});
+        inbox.push(req.clone()).unwrap();
+        let done =
+            json!({"method":"serverRequest/resolved","params":{"threadId":"a","requestId":"42"}});
+        tx.send(done.clone()).unwrap();
+        assert!(!inbox.resolved(&rx, "b", "live", &json!("42")));
+        assert!(!inbox.resolved(&rx, "a", "live", &json!(42)));
+        assert!(inbox.resolved(&rx, "a", "live", &json!("42")));
+        assert_eq!(inbox.queue.pop_front(), Some(req));
+        assert_eq!(inbox.queue.pop_front(), Some(done));
+        tx.send(
+            json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"previous"}}}),
+        )
+        .unwrap();
+        assert!(!inbox.resolved(&rx, "a", "live", &json!(42)));
+        assert!(inbox.resolved(&rx, "a", "previous", &json!(42)));
+        drop(tx);
+        assert!(inbox.resolved(&rx, "b", "live", &json!(42)));
+        assert!(inbox.failed);
+    }
+    #[test]
+    fn writer_overflow_stops_the_connection_instead_of_dropping_requests() {
+        let mut inbox = Deferred::default();
+        for _ in 0..MAX_DEFERRED {
+            inbox.push(json!({"id":9})).unwrap()
+        }
+        assert!(inbox.push(json!({})).is_err());
+        assert!(inbox.failed);
+        let big = json!({"id":1,"method":"tool","params":"x".repeat(MAX_EVENT)});
+        assert!(writer_frame(big.to_string().as_bytes()).is_err());
+    }
 }

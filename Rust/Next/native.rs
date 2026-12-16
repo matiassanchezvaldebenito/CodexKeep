@@ -563,7 +563,10 @@ unsafe fn menu(i: usize) {
     }) else {
         return;
     };
-    let queued_mode = ui(|u| u.cards[i].get(16) == "desktopQueue");
+    let (queued_mode,direct_mode,can_interrupt) = ui(|u| {
+        let mode=u.cards[i].get(16);
+        (mode=="desktopQueue",matches!(mode,"direct"|"directActive"),mode=="directActive")
+    });
     let mut opts = Vec::<(&str, String, String)>::new();
     for (act, t, show) in [
         ("open", "Ver en Codex", true),
@@ -571,9 +574,11 @@ unsafe fn menu(i: usize) {
         ("rename", "Renombrar", true),
         ("note", "Nota privada", true),
         ("repo", "Repositorios", true),
-        ("desktop", "Usar Codex con terminal", !queued_mode),
+        ("desktop", "Usar Codex con terminal", !queued_mode && !direct_mode),
+        ("direct", if direct_mode {"Volver a la cola de Codex"} else {"Usar modo directo…"}, (queued_mode || direct_mode) && !busy && !uncertain && !next),
+        ("interrupt","Detener turno directo…",can_interrupt),
         ("withdraw", "Retirar de la cola de Codex…", queued_mode && (busy || uncertain)),
-        ("stop", if ui(|u| u.cards[i].yes(6)) { "Detener" } else { "Detener en Codex" }, busy && !queued_mode),
+        ("stop", if ui(|u| u.cards[i].yes(6)) { "Detener" } else { "Detener en Codex" }, busy && !queued_mode && !direct_mode),
         ("cancelNext", "Recuperar mensaje en cola", next),
         ("resolve", "Revisar envío", uncertain),
         ("attach", "Adjuntar archivo", true),

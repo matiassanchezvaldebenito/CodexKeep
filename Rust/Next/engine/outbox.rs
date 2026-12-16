@@ -112,10 +112,56 @@ pub enum Receipt {
     Recover,
     Review,
 }
+// A direct turn is never inferred from matching text, a queue ID or timing.
+// Conflicting strong identifiers need review rather than automatic follow-up.
+fn direct_receipt(p: &Value, history: &[Turn], client: &str) -> Receipt {
+    let id = p["turnId"].as_str().filter(|v| !v.trim().is_empty());
+    let mut found = None;
+    for (idx, turn) in history.iter().enumerate() {
+        let same_id = Some(turn.id.as_str()) == id;
+        let same_client = turn.client.as_deref() == Some(client);
+        if !same_id && !same_client {
+            continue;
+        }
+        if found.is_some()
+            || turn.id.is_empty()
+            || p["after"] == turn.id
+            || (id.is_some() && !same_id)
+            || (turn.client.is_some() && !same_client)
+        {
+            return Receipt::Review;
+        }
+        found = Some(idx);
+    }
+    match found {
+        Some(idx) => terminal(&history[idx], idx),
+        None if id.is_some()
+            && history.first().is_some_and(|first| {
+                p["after"] != first.id && terminal(first, 0) != Receipt::Waiting
+            }) =>
+        {
+            Receipt::Review
+        }
+        None => Receipt::Waiting,
+    }
+}
+fn terminal(turn: &Turn, idx: usize) -> Receipt {
+    match turn.status.as_str() {
+        "completed" if idx == 0 => Receipt::Completed,
+        "completed" | "interrupted" | "failed" | "cancelled" => Receipt::Recover,
+        _ => Receipt::Waiting,
+    }
+}
 pub fn receipt(p: &Value, history: &[Turn]) -> Receipt {
     let Some(client) = p["client"].as_str() else {
         return Receipt::Waiting;
     };
+    if p["direct"] == true {
+        if client.trim().is_empty() {
+            return Receipt::Review;
+        }
+        return direct_receipt(p, history, client);
+    }
     let mut matched = history
         .iter()
         .position(|t| t.client.as_deref() == Some(client));
@@ -163,17 +209,14 @@ pub fn receipt(p: &Value, history: &[Turn]) -> Receipt {
         }
         return Receipt::Waiting;
     };
-    match history[idx].status.as_str() {
-        "completed" if idx == 0 => Receipt::Completed,
-        "completed" | "interrupted" | "failed" | "cancelled" => Receipt::Recover,
-        _ => Receipt::Waiting,
-    }
+    terminal(&history[idx], idx)
 }
 #[cfg(test)]
 fn delivered(p: &Value, history: &[Turn]) -> bool {
     receipt(p, history) == Receipt::Completed
 }
 pub struct Request {
+    pub direct: bool,
     pub follow_up_to: Option<String>,
     pub thread: String,
     pub owner: Owner,
@@ -197,6 +240,7 @@ pub enum Command {
 pub enum State {
     NotSent,
     Accepted(String),
+    Started(String),
     Uncertain,
     WrongOwner,
 }
@@ -232,6 +276,9 @@ impl Request {
         json!({"threadId":self.thread,"clientUserMessageId":self.client,"input":crate::attachments::input(&self.text, &self.files)})
     }
     pub fn submit(&self, profile: &Profile, rpc: &mut Reader) -> State {
+        if self.direct {
+            return State::NotSent;
+        }
         if profile.owner.as_ref() != Some(&self.owner) || !profile.ids.contains(&self.thread) {
             return State::WrongOwner;
         }
@@ -287,6 +334,39 @@ mod tests {
         }
     }
     #[test]
+    fn direct_receipts_need_one_consistent_id_and_a_terminal_turn() {
+        let mut p = json!({"direct":true,"client":"client","after":"old","text":"same","accepted":true,"queueId":"new"});
+        let history = [row("new"), row("old")];
+        assert_ne!(receipt(&p, &history), Receipt::Completed);
+        let mut identified = row("new");
+        identified.client = Some("client".into());
+        assert_eq!(
+            receipt(&p, std::slice::from_ref(&identified)),
+            Receipt::Completed
+        );
+        assert_eq!(
+            receipt(&p, &[identified.clone(), identified.clone()]),
+            Receipt::Review
+        );
+        p["turnId"] = json!("new");
+        assert_eq!(receipt(&p, &history), Receipt::Completed);
+        assert_eq!(receipt(&p, &[row("other"), row("new")]), Receipt::Recover);
+        assert_eq!(receipt(&p, &[row("old")]), Receipt::Waiting);
+        assert_eq!(receipt(&p, &[row("other"), row("old")]), Receipt::Review);
+        identified.client = Some("wrong".into());
+        assert_eq!(receipt(&p, &[identified]), Receipt::Review);
+        let mut terminal = row("new");
+        for status in ["interrupted", "cancelled", "failed"] {
+            terminal.status = status.into();
+            assert_eq!(
+                receipt(&p, std::slice::from_ref(&terminal)),
+                Receipt::Recover
+            );
+        }
+        terminal.status = "inProgress".into();
+        assert_eq!(receipt(&p, &[terminal]), Receipt::Waiting);
+    }
+    #[test]
     fn attachment_receipts_require_the_entire_ordered_input() {
         let files = vec![r"C:\demo\a.png".to_owned(), r"C:\demo\b.png".to_owned()];
         assert!(pending("", &[]).is_err());
@@ -294,6 +374,7 @@ mod tests {
         let mut p = pending_with_files("", &files, &[row("old")]).unwrap();
         assert_eq!(p["files"], json!(files));
         let request = Request {
+            direct: false,
             follow_up_to: None,
             owner: ("user".into(), "workspace".into()),
             thread: "thread".into(),

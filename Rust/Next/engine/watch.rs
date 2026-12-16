@@ -32,6 +32,7 @@ extern "system" {
     fn PostMessageW(h: H, msg: u32, w: H, l: H) -> i32;
 }
 enum Update {
+    Writer(String, String, crate::writer::Event),
     Ready(Snapshot),
     Read(Snapshot, History, std::collections::HashSet<String>),
     Sent(String, String, State),
@@ -178,10 +179,41 @@ fn spawn(
                     }
                 }
                 Ok(Command::Submit(observed_epoch, req)) if writable => {
-                    let state = dispatch(observed_epoch, identity_epoch, || {
-                        rpc.as_mut()
-                            .map_or(State::NotSent, |r| req.submit(&profile, r))
-                    });
+                    let state = if req.direct && observed_epoch == identity_epoch && rpc.is_some() {
+                        if crate::accounts::check_home(profile.home.as_deref(), &homes).is_err() {
+                            State::WrongOwner
+                        } else {
+                            let sink = tx.clone();
+                            let id = req.thread.clone();
+                            let client = req.client.clone();
+                            let event = crate::writer::launch(&exe, &profile, &req, move |event| {
+                                if sink
+                                    .send((
+                                        index,
+                                        Update::Writer(id.clone(), client.clone(), event),
+                                    ))
+                                    .is_err()
+                                {
+                                    return false;
+                                }
+                                // Timer 71 also drains this receiver if posting fails.
+                                unsafe {
+                                    PostMessageW(hwnd, UPDATE, 0, 0);
+                                }
+                                true
+                            });
+                            previous = None;
+                            let Some(state) = event else {
+                                continue;
+                            };
+                            state
+                        }
+                    } else {
+                        dispatch(observed_epoch, identity_epoch, || {
+                            rpc.as_mut()
+                                .map_or(State::NotSent, |r| req.submit(&profile, r))
+                        })
+                    };
                     previous = None;
                     if matches!(state, State::WrongOwner) {
                         identity_epoch += 1;
@@ -301,7 +333,8 @@ struct Panel {
 impl Panel {
     fn apply(&mut self, update: Update) {
         match update {
-            Update::Sent(_, _, _)
+            Update::Writer(..)
+            | Update::Sent(_, _, _)
             | Update::Checked(..)
             | Update::Matches(..)
             | Update::Selected(..)
@@ -383,11 +416,12 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
                 }
             }
             fields[10] = u8::from(d.enabled(slot) && d.more[*owner].contains(id)).to_string();
-            fields[3] = if !d.error && (d.queued(slot) || d.uncertain(slot)) {
-                String::new()
-            } else {
-                status.into()
-            };
+            fields[3] =
+                if !d.error && !d.pending_direct(slot) && (d.queued(slot) || d.uncertain(slot)) {
+                    String::new()
+                } else {
+                    status.into()
+                };
             if d.enabled(slot) {
                 if let Some((label, shared)) = d.branches.get(&d.routes[slot]) {
                     fields[2] = crate::clean(label);
@@ -418,7 +452,14 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
             if d.detail(slot, Detail::Note).is_some_and(|v| !v.is_empty()) {
                 fields[5] = "1".into();
             }
-            fields[16] = "desktopQueue".into();
+            fields[16] = if d.can_stop(slot) {
+                "directActive"
+            } else if d.direct(slot) || d.pending_direct(slot) {
+                "direct"
+            } else {
+                "desktopQueue"
+            }
+            .into();
             fields[15] = crate::clean(&crate::attachments::names(&d.files(slot)));
             fields[4] = crate::clean(draft);
             fields[6] = u8::from(pending && !d.uncertain(slot)).to_string();
@@ -562,6 +603,10 @@ unsafe fn pump(
     let mut requested_metadata = std::collections::HashSet::new();
     let mut retry_metadata = std::time::Instant::now();
     let mut identity_epochs = vec![0u64; workers.len()];
+    let mut approvals =
+        std::collections::HashMap::<(usize, String), (usize, crate::approval::Approval)>::new();
+    let mut released = Vec::<(usize, String, String, std::time::Instant)>::new();
+
     let mut checking = std::collections::HashSet::new();
     let mut tray = if let Some(d) = desk.as_ref() {
         crate::tray::Tray::new(hwnd, startup, d.shortcut())
@@ -573,6 +618,30 @@ unsafe fn pump(
     let mut verification: Option<Receiver<Result<Change>>> = None;
     let mut counts = Vec::with_capacity(panels.len());
     while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+        if !approvals.is_empty() {
+            let mut handled = false;
+            approvals.retain(|(owner, client), (position, dialog)| {
+                let valid = desk.as_ref().is_some_and(|d| {
+                    !d.error
+                        && d.routes.iter().enumerate().any(|(slot, (i, _))| {
+                            i == owner
+                                && d.position_of(slot) == Some(*position)
+                                && d.active_direct(slot)
+                                && d.client(slot) == Some(client.as_str())
+                        })
+                });
+                if !valid {
+                    return false;
+                }
+                if !handled {
+                    handled = dialog.handle(&mut msg);
+                }
+                !dialog.finished()
+            });
+            if handled {
+                continue;
+            }
+        }
         if let Some(icon) = tray.as_mut() {
             if exit_when_idle && IsWindowVisible(hwnd) != 0 {
                 exit_when_idle = false;
@@ -686,7 +755,11 @@ unsafe fn pump(
             }
             if let Some(change) = requested {
                 exit_when_idle = false;
-                if editor.is_some() || picker.is_some() || !checking.is_empty() {
+                if editor.is_some()
+                    || picker.is_some()
+                    || !checking.is_empty()
+                    || desk.as_ref().is_some_and(|d| !d.writers.is_empty())
+                {
                     warn(
                         hwnd,
                         "Termina las operaciones abiertas y vuelve a cambiar las cuentas.",
@@ -774,7 +847,29 @@ unsafe fn pump(
                 let mut repaint = false;
                 // Every event in this batch came from the same screen layout.
                 let mut layout = None;
+                let mut changed = [false; sync::MAX_VISIBLE];
                 for (action, position, text) in desk::actions() {
+                    if let Some(stale) = changed.get_mut(position) {
+                        if *stale
+                            && matches!(action.as_str(), "removeFile" | "send" | "queue" | "direct")
+                        {
+                            warn(hwnd,"El cuadro cambió. Revisa los adjuntos y el modo de envío antes de continuar.");
+                            continue;
+                        }
+                        *stale |= matches!(
+                            action.as_str(),
+                            "removeFile"
+                                | "attach"
+                                | "paste"
+                                | "drop"
+                                | "cancelNext"
+                                | "direct"
+                                | "interrupt"
+                                | "resolve"
+                                | "send"
+                                | "queue"
+                        );
+                    }
                     let index = match d.slot_at(position) {
                         Some(slot) => slot,
                         None if matches!(action.as_str(), "closing" | "undo" | "add") => position,
@@ -896,6 +991,49 @@ unsafe fn pump(
                             let _ = d.recover_queue(index);
                             repaint = true;
                         }
+                        "direct" if d.enabled(index) => {
+                            let confirm=concat!("¿Enviar directamente desde CodexKeep durante esta sesión? ",
+                                "CodexKeep solicitará el control de este hilo. La cola de Codex no se usará como alternativa. ",
+                                "Selecciona de nuevo la opción para volver al envío por cola.");
+                            if d.direct(index) || ask(hwnd, confirm, false) == 6 {
+                                if let Err(e) = d.toggle_direct(index) {
+                                    warn(hwnd, e);
+                                }
+                                repaint = true;
+                            }
+                        }
+                        "interrupt" if d.can_stop(index) => {
+                            if ask(hwnd,"¿Detener este turno directo? La instrucción adicional volverá al borrador.",false)!=6{continue;}
+                            let owner = d.routes[index].0;
+                            if let Some(stop) = d
+                                .client(index)
+                                .and_then(|id| d.writers.get(&(owner, id.to_owned())).cloned())
+                            {
+                                match d.interrupting(index) {
+                                    Err(e) => warn(hwnd, e),
+                                    Ok(()) => {
+                                        if stop.send(()).is_err() {
+                                            let _ = d.interrupt_failed(index, true);
+                                            warn(hwnd, "El turno ya no está disponible.");
+                                        }
+                                    }
+                                }
+                            }
+                            repaint = true;
+                        }
+                        "resolve"
+                            if d.enabled(index)
+                                && d.uncertain(index)
+                                && d.pending_direct(index) =>
+                        {
+                            let owner = d.routes[index].0;
+                            if d.client(index).is_some_and(|id|d.writers.contains_key(&(owner,id.to_owned()))){
+                                warn(hwnd,"El escritor sigue conectado. Espera el resultado antes de recuperar el borrador.");
+                            }else if ask(hwnd,"El turno directo pudo ejecutarse. ¿Ya revisaste el hilo en Codex y quieres recuperar el borrador sin enviarlo?",false)==6{
+                                if let Err(e)=d.recover_pending(index){warn(hwnd,e);}
+                                repaint=true;
+                            }
+                        }
                         "send" => {
                             match d.prepare(index, &text) {
                                 Ok(req) => {
@@ -972,7 +1110,7 @@ unsafe fn pump(
                                 }
                                 warn(hwnd, reason);
                                 repaint = true;
-                            } else if d.working() || !checking.is_empty() {
+                            } else if d.working() || !checking.is_empty() || !d.writers.is_empty() {
                                 if let Some(icon) = tray.as_ref().filter(|icon| icon.hide()) {
                                     exit_when_idle = true;
                                     icon.notify("pending");
@@ -1003,13 +1141,23 @@ unsafe fn pump(
                     let _ = d.flush();
                     repaint |= old != d.error;
                     if poll_after_dispatch(hwnd, &msg) {
+                        released.retain(|(owner, id, client, released_at)| {
+                            if released_at.elapsed() < Duration::from_secs(12) {
+                                return true;
+                            }
+                            // A terminal notification alone is insufficient to release a queue.
+                            // response() ignores a client already reconciled by history.
+                            d.response(*owner, id, client, State::Uncertain);
+                            repaint = true;
+                            false
+                        });
                         if exit_when_idle && checking.is_empty() {
                             if d.needs_review() {
                                 exit_when_idle = false;
                                 if let Some(icon) = tray.as_ref() {
                                     icon.show();
                                 }
-                            } else if !d.working() {
+                            } else if !d.working() && d.writers.is_empty() {
                                 exit_when_idle = false;
                                 PostMessageW(hwnd, 0x10, 0, 0);
                             }
@@ -1048,6 +1196,72 @@ unsafe fn pump(
             continue;
         };
         let update = match update {
+            Update::Writer(id, client, event) => {
+                use crate::writer::Event;
+                let Some(d) = desk.as_deref_mut() else {
+                    continue;
+                };
+                let key = (i, client.clone());
+                let slot = d
+                    .routes
+                    .iter()
+                    .position(|(owner, t)| *owner == i && *t == id)
+                    .filter(|s| d.client(*s) == Some(client.as_str()) && d.pending_direct(*s));
+                match event {
+                    Event::Started(turn, stop) => {
+                        d.writers.insert(key, stop);
+                        Update::Sent(id, client, State::Started(turn))
+                    }
+                    Event::Ask(question, reply, deadline) => {
+                        if let Some(position) = slot
+                            .filter(|s| d.active_direct(*s) && !d.error)
+                            .and_then(|s| d.position_of(s))
+                        {
+                            if let Some(icon) = tray.as_ref() {
+                                icon.show();
+                            }
+                            exit_when_idle = false;
+                            let title = format!(
+                                "CodexKeep · Cuenta {} · Cuadro {} · Modo directo",
+                                i + 1,
+                                position + 1
+                            );
+                            if let Some(dialog) = crate::approval::Approval::open(
+                                hwnd, &title, &question, reply, deadline,
+                            ) {
+                                approvals.insert(key, (position, dialog));
+                            }
+                        }
+                        continue;
+                    }
+                    Event::InterruptFailed(attempted) => {
+                        if let Some(s) = slot {
+                            if let Err(reason) = d.interrupt_failed(s, attempted) {
+                                warn(hwnd, reason);
+                            }
+                            warn(
+                                hwnd,
+                                "No se confirmó la interrupción. Revisa el turno en Codex.",
+                            );
+                            paint(hwnd, panels, Some(d))?;
+                        }
+                        continue;
+                    }
+                    Event::Ended(confirmed) => {
+                        approvals.remove(&key);
+                        d.writers.remove(&key);
+                        paint(hwnd, panels, Some(d))?;
+                        if confirmed && slot.is_some() {
+                            released.push((i, id, client, std::time::Instant::now()));
+                            continue;
+                        }
+                        if slot.is_none() {
+                            continue;
+                        }
+                        Update::Sent(id, client, State::Uncertain)
+                    }
+                }
+            }
             Update::Checked(target, outcome) => {
                 use crate::withdraw::Outcome;
                 if exit_when_idle {
@@ -1203,7 +1417,17 @@ unsafe fn pump(
                     d.observe(i, None)
                 }
                 Update::Sent(id, client, state) => {
+                    let failed_direct = matches!(state, State::NotSent)
+                        && d.routes.iter().enumerate().any(|(slot, (owner, t))| {
+                            *owner == i
+                                && t == id
+                                && d.pending_direct(slot)
+                                && d.client(slot) == Some(client.as_str())
+                        });
                     d.response(i, id, client, state.clone());
+                    if failed_direct && !exit_when_idle {
+                        warn(hwnd,"No se inició el turno directo. Revisa el borrador, el escritor activo, la cola y los permisos del hilo.");
+                    }
                     if exit_when_idle && matches!(state, State::NotSent | State::WrongOwner) {
                         exit_when_idle = false;
                         if let Some(icon) = tray.as_ref() {

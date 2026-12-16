@@ -33,6 +33,8 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
                 | "more"
                 | "resolve"
                 | "withdraw"
+                | "direct"
+                | "interrupt"
                 | "open"
                 | "move"
                 | "add"
@@ -88,6 +90,9 @@ pub struct Desk {
     // Oldest removal first. The hidden slots form the suffix of order.
     hidden: Vec<(usize, usize)>,
     active: Vec<bool>,
+    // Opt-in for this session only. Slots can be reindexed by another profile.
+    pub writers: std::collections::HashMap<(usize, String), std::sync::mpsc::Sender<()>>,
+    direct_routes: std::collections::HashSet<(usize, String)>,
     recent: Vec<History>,
     pub branches: std::collections::HashMap<(usize, String), (String, bool)>,
     pub more: Vec<std::collections::HashSet<String>>,
@@ -182,6 +187,40 @@ fn restore_pending(item: &mut Value) {
     let pending = item["pending"].take();
     prepend_draft(item, pending["text"].as_str().unwrap_or_default());
     restore_files(item, file_paths(&pending["files"]));
+}
+fn can_interrupt(p: &Value) -> bool {
+    p["direct"] == true
+        && p["hold"] != true
+        && p["interrupting"] != true
+        && p["turnId"].as_str().is_some_and(|s| !s.trim().is_empty())
+}
+fn begin_interrupt(item: &mut Value) {
+    // Preserve the active turn until a terminal receipt. An interrupt ACK
+    // alone is insufficient, and a racing completion cannot promote a queue.
+    item["pending"]["interrupting"] = json!(true);
+    restore_queue(item);
+}
+fn record_response(item: &mut Value, status: State) {
+    let pending = &mut item["pending"];
+    match status {
+        State::Started(id)
+            if pending["direct"] == true
+                && !id.trim().is_empty()
+                && pending["after"] != id
+                && (pending["turnId"].is_null() || pending["turnId"] == id) =>
+        {
+            pending["turnId"] = json!(id);
+        }
+        State::Accepted(id) if pending["direct"] != true && !id.trim().is_empty() => {
+            pending["accepted"] = json!(true);
+            pending["queueId"] = json!(id);
+        }
+        State::WrongOwner | State::NotSent if pending["turnId"].is_null() => restore_pending(item),
+        _ => {
+            pending["hold"] = json!(true);
+            restore_queue(item);
+        }
+    }
 }
 fn display_order(data: &Value, count: usize) -> Result<Vec<usize>> {
     let Some(saved) = data.get("order") else {
@@ -525,6 +564,8 @@ impl Desk {
                 order,
                 hidden,
                 active: vec![false; n],
+                writers: Default::default(),
+                direct_routes: Default::default(),
                 recent: vec![History::new(); n],
                 branches: Default::default(),
                 more: vec![Default::default(); n],
@@ -766,6 +807,75 @@ impl Desk {
         item["files"] = json!(next);
         self.commit(&key, item)
     }
+    pub fn direct(&self, slot: usize) -> bool {
+        self.enabled(slot) && self.direct_routes.contains(&self.routes[slot])
+    }
+    pub fn toggle_direct(&mut self, slot: usize) -> Result<()> {
+        if !self.enabled(slot) {
+            return Err("cuenta sin verificar");
+        }
+        if !removable(&self.data["state"][self.key(slot)]) {
+            return Err("Revisa el envío o la cola antes de cambiar de modo.");
+        }
+        let route = &self.routes[slot];
+        if !self.direct_routes.remove(route) {
+            self.direct_routes.insert(route.clone());
+        }
+        Ok(())
+    }
+    pub fn client(&self, slot: usize) -> Option<&str> {
+        if !self.enabled(slot) {
+            return None;
+        }
+        self.data["state"][self.key(slot)]["pending"]["client"]
+            .as_str()
+            .filter(|c| !c.trim().is_empty())
+    }
+    // An unresolved direct turn survives restart. The opt-in for new turns does not.
+    pub fn pending_direct(&self, slot: usize) -> bool {
+        self.enabled(slot) && self.data["state"][self.key(slot)]["pending"]["direct"] == true
+    }
+    pub fn active_direct(&self, slot: usize) -> bool {
+        self.client(slot).is_some() && can_interrupt(&self.data["state"][self.key(slot)]["pending"])
+    }
+    // A temporary reader outage requires manual review, but the original
+    // writer can still stop its own turn after this account reconnects.
+    pub fn can_stop(&self, slot: usize) -> bool {
+        let Some(client) = self.client(slot) else {
+            return false;
+        };
+        let pending = &self.data["state"][self.key(slot)]["pending"];
+        self.writers
+            .contains_key(&(self.routes[slot].0, client.to_owned()))
+            && pending["direct"] == true
+            && pending["interrupting"] != true
+            && pending["interruptUncertain"] != true
+            && pending["turnId"]
+                .as_str()
+                .is_some_and(|id| !id.trim().is_empty())
+    }
+    pub fn interrupting(&mut self, slot: usize) -> Result<()> {
+        if !self.can_stop(slot) {
+            return Err("No hay un turno directo activo.");
+        }
+        let key = self.key(slot);
+        let mut item = self.data["state"][&key].clone();
+        begin_interrupt(&mut item);
+        self.commit(&key, item)
+    }
+    pub fn interrupt_failed(&mut self, slot: usize, attempted: bool) -> Result<()> {
+        let key = self.key(slot);
+        let mut item = self.data["state"][&key].clone();
+        if item["pending"]["interrupting"] == true {
+            item["pending"]["interrupting"] = Value::Null;
+            if attempted {
+                item["pending"]["interruptUncertain"] = json!(true);
+                item["pending"]["hold"] = json!(true);
+            }
+            self.commit(&key, item)?;
+        }
+        Ok(())
+    }
     pub fn working(&self) -> bool {
         self.routes.iter().enumerate().any(|(slot, _)| {
             self.enabled(slot)
@@ -807,6 +917,7 @@ impl Desk {
         let files = file_paths(&item["files"]);
         if !item["pending"].is_object()
             || item["pending"]["hold"] == true
+            || item["pending"]["interrupting"] == true
             || !item["queued"].is_null()
             || (text.trim().is_empty() && files.is_empty())
             || item["draft"].as_str().unwrap_or_default() != text
@@ -821,7 +932,7 @@ impl Desk {
         self.commit(&key, item)
     }
     pub fn target(&self, slot: usize) -> Option<crate::withdraw::Target> {
-        if !self.enabled(slot) {
+        if !self.enabled(slot) || self.pending_direct(slot) {
             return None;
         }
         let pending = &self.data["state"][self.key(slot)]["pending"];
@@ -832,7 +943,7 @@ impl Desk {
         })
     }
     pub fn pause_for_review(&mut self, slot: usize) -> Result<()> {
-        if self.target(slot).is_none() {
+        if self.client(slot).is_none() {
             return Err("El envío ya no está pendiente.");
         }
         if self.uncertain(slot) {
@@ -905,13 +1016,16 @@ impl Desk {
             }
             return Err(e);
         }
-        let p = outbox::pending_with_files(
+        let mut p = outbox::pending_with_files(
             text,
             &files,
             self.recent[i].get(&id).ok_or("sin historial")?,
         )?;
+        let direct = self.direct(slot);
+        p["direct"] = json!(direct);
         let profile = &self.data["profiles"][i];
         let request = Request {
+            direct,
             follow_up_to: if editor.is_none() {
                 Some(
                     p["after"]
@@ -955,22 +1069,10 @@ impl Desk {
         if item["pending"]["client"] != client {
             return;
         }
-        match status {
-            State::Accepted(queue_id) => {
-                item["pending"]["accepted"] = json!(true);
-                item["pending"]["queueId"] = json!(queue_id);
-            }
-            State::Uncertain => {
-                item["pending"]["hold"] = json!(true);
-                restore_queue(item);
-            }
-            State::WrongOwner | State::NotSent => {
-                restore_pending(item);
-                if status == State::WrongOwner {
-                    self.active[i] = false
-                }
-            }
+        if status == State::WrongOwner {
+            self.active[i] = false;
         }
+        record_response(item, status);
         self.dirty = true;
         let _ = self.flush();
     }
@@ -1041,12 +1143,26 @@ impl Desk {
             "Error al guardar"
         } else if !self.enabled(slot) {
             "Sin conexión"
+        } else if pending["direct"] == true && pending["hold"] == true {
+            "Directo · Revisar envío"
+        } else if pending["interrupting"] == true {
+            "Directo · Interrumpiendo"
+        } else if self.direct(slot) && item["queued"].is_string() {
+            "Directo · En cola · Recuperar"
         } else if item["queued"].is_string() {
             "En cola · Recuperar"
         } else if pending.is_null()
             && !self.recent[self.routes[slot].0].contains_key(&self.routes[slot].1)
         {
             "Cargando historial · Espera para enviar"
+        } else if pending["direct"] == true {
+            if can_interrupt(pending) {
+                "Directo · En curso"
+            } else {
+                "Directo · Iniciando"
+            }
+        } else if self.direct(slot) {
+            "Directo · Enter para enviar"
         } else if pending.is_null() {
             "Enter para enviar"
         } else if pending["hold"] != true && pending["accepted"] == true {
@@ -1432,6 +1548,97 @@ mod tests {
         assert!(d.prepare(0, "").is_err());
         assert_eq!(d.files(0), files[..1]);
         cleanup_attachments(root, d, files)
+    }
+    #[test]
+    fn live_writer_can_stop_after_reader_recovers_without_releasing_hold() {
+        let (root, mut d, old) = queued_fixture("direct-offline");
+        d.response(0, ID, &old.client, State::NotSent);
+        d.toggle_direct(0).unwrap();
+        d.draft(0, "run".into());
+        let req = d.prepare(0, "run").unwrap();
+        let (stop, _rx) = std::sync::mpsc::channel();
+        d.writers.insert((0, req.client.clone()), stop);
+        d.response(0, ID, &req.client, State::Started("turn".into()));
+        d.observe(0, None);
+        assert!(!d.can_stop(0));
+        d.observe(0, Some(recent()));
+        assert!(d.can_stop(0) && d.uncertain(0) && !d.active_direct(0));
+        d.interrupting(0).unwrap();
+        assert!(d.uncertain(0) && !d.can_stop(0));
+        d.interrupt_failed(0, false).unwrap();
+        assert!(d.can_stop(0));
+        d.writers.clear();
+        assert!(!d.can_stop(0));
+        cleanup(root, d);
+    }
+    #[test]
+    fn direct_request_mode_is_scoped_and_interrupt_failures_are_distinct() {
+        let (root, mut d, first) = queued_fixture("direct-flow");
+        d.response(0, ID, &first.client, State::NotSent);
+        d.toggle_direct(0).unwrap();
+        assert!(!d.direct(1));
+        d.draft(0, "run".into());
+        let req = d.prepare(0, "run").unwrap();
+        assert!(req.direct);
+        let (stop, _rx) = std::sync::mpsc::channel();
+        d.writers.insert((0, req.client.clone()), stop);
+        assert!(d.toggle_direct(0).is_err());
+        d.response(0, ID, &req.client, State::Started("turn".into()));
+        d.draft(0, "later".into());
+        d.queue(0, "later").unwrap();
+        d.interrupting(0).unwrap();
+        assert!(!d.active_direct(0));
+        assert_eq!(d.fields(0, false).0, "later");
+        d.interrupt_failed(0, false).unwrap();
+        assert!(d.active_direct(0));
+        d.interrupting(0).unwrap();
+        d.interrupt_failed(0, true).unwrap();
+        assert!(!d.can_stop(0));
+        assert!(d.uncertain(0));
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        d.observe(0, Some(recent()));
+        assert!(!d.direct(0) && d.pending_direct(0) && d.uncertain(0));
+        d.recover_pending(0).unwrap();
+        assert_eq!(d.fields(0, false).0, "run\r\n\r\nlater");
+        cleanup(root, d);
+    }
+    #[test]
+    fn interruption_restores_queue_once_without_resolving_turn() {
+        let mut item = json!({"pending":{"text":"first","direct":true,"client":"c"},"queued":"second","queuedFiles":["a"],"draft":"third","files":["b"]});
+        assert!(!can_interrupt(&item["pending"]));
+        record_response(&mut item, State::Started("turn".into()));
+        assert!(can_interrupt(&item["pending"]));
+        assert!(item["pending"]["queueId"].is_null());
+        begin_interrupt(&mut item);
+        assert!(!can_interrupt(&item["pending"]));
+        assert!(item["pending"]["hold"].is_null());
+        assert_eq!(item["pending"]["turnId"], "turn");
+        assert!(item["queued"].is_null());
+        assert_eq!(item["draft"], "second\r\n\r\nthird");
+        assert_eq!(item["files"], json!(["a", "b"]));
+        record_response(&mut item, State::Uncertain);
+        assert_eq!(item["pending"]["hold"], true);
+        restore_pending(&mut item);
+        assert_eq!(item["draft"], "first\r\n\r\nsecond\r\n\r\nthird");
+    }
+    #[test]
+    fn direct_and_desktop_acknowledgments_cannot_be_interchanged() {
+        for (direct, status) in [
+            (true, State::Accepted("queue".into())),
+            (false, State::Started("turn".into())),
+            (true, State::Started(String::new())),
+        ] {
+            let mut item = json!({"pending":{"direct":direct},"queued":"second"});
+            record_response(&mut item, status);
+            assert_eq!(item["pending"]["hold"], true);
+            assert!(item["pending"]["turnId"].is_null());
+            assert!(item["pending"]["queueId"].is_null());
+            assert!(item["queued"].is_null());
+        }
+        let mut held = json!({"pending":{"direct":true,"hold":true}});
+        record_response(&mut held, State::Started("turn".into()));
+        assert!(!can_interrupt(&held["pending"]));
     }
     #[test]
     fn interrupted_snapshot_does_not_release_queue() {
