@@ -8,7 +8,7 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 
 | Variante | Escenario | Resultado observado | Alcance |
 | --- | --- | --- | --- |
-| Nativa | Pruebas locales con Cargo | 26 aprobadas | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
+| Nativa | Pruebas locales con Cargo | 27 aprobadas | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
 | Nativa | Seis cuadros con una y dos cuentas simuladas | Dos controles Win32 aprobados sin cargar el runtime de .NET | La segunda cuenta es simulada. |
 | Nativa | Lectura y reconexión con Codex | Se recuperaron seis hilos con 34 mensajes en la corrida de referencia | Se interrumpió el proceso hijo del ensayo. La cantidad de mensajes depende del historial elegido. |
 | Nativa | Doble Enter y cola en una compilación instrumentada | Dos instrucciones, dos turnos completos. El cuadro vecino se mantuvo intacto y ambos borradores se recuperaron al reabrir. | Prueba de integración con una cuenta. El banco de envío no forma parte de la suite pública. |

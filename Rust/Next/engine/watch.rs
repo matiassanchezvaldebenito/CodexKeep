@@ -26,7 +26,7 @@ extern "system" {
 }
 enum Update {
     Ready(Snapshot),
-    Read(Snapshot, History),
+    Read(Snapshot, History, std::collections::HashSet<String>),
     Sent(String, String, State),
     Offline,
     Locked,
@@ -53,24 +53,30 @@ fn spawn(
         let mut rpc = None;
         let mut previous = None;
         let mut last_history = History::new();
+        let mut windows = crate::reader::Windows::default();
         let mut failures = 0u32;
         let mut injected = false;
         loop {
             let result = (|| {
                 if rpc.is_none() {
-                    rpc = Some(Reader::profile(&exe, profile.home.as_deref())?)
+                    let mut reader = Reader::profile(&exe, profile.home.as_deref())?;
+                    reader.windows = windows.clone();
+                    rpc = Some(reader);
                 }
                 guard.poll(&profile, rpc.as_mut().unwrap())
             })();
             let event = match result {
                 Ok(snapshot) => {
                     failures = 0;
+                    let more_changed = windows.more != rpc.as_ref().unwrap().windows.more;
+                    windows.clone_from(&rpc.as_ref().unwrap().windows);
                     if check && !injected {
                         // Interrupt only the child created for this read-only test.
                         rpc.as_mut().unwrap().disconnect_test();
                         injected = true;
                     }
-                    if previous.as_ref() == Some(&snapshot)
+                    if !more_changed
+                        && previous.as_ref() == Some(&snapshot)
                         && (!writable || last_history == rpc.as_ref().unwrap().recent)
                     {
                         Update::Unchanged
@@ -78,7 +84,7 @@ fn spawn(
                         previous = Some(snapshot.clone());
                         if writable {
                             last_history.clone_from(&rpc.as_ref().unwrap().recent);
-                            Update::Read(snapshot, last_history.clone())
+                            Update::Read(snapshot, last_history.clone(), windows.more.clone())
                         } else {
                             Update::Ready(snapshot)
                         }
@@ -121,6 +127,12 @@ fn spawn(
                         break;
                     }
                 }
+                Ok(Command::More(id)) if writable && profile.ids.contains(&id) => {
+                    if let Some(r) = rpc.as_mut() {
+                        r.windows.expand(&id);
+                        previous = None;
+                    }
+                }
                 Ok(Command::Open(id)) if writable => {
                     if let Some(r) = rpc.as_mut() {
                         crate::outbox::open_desktop(&profile, &id, r);
@@ -142,7 +154,7 @@ impl Panel {
     fn apply(&mut self, update: Update) {
         match update {
             Update::Sent(_, _, _) => {}
-            Update::Ready(data) | Update::Read(data, _) => {
+            Update::Ready(data) | Update::Read(data, _, _) => {
                 if data
                     .chats
                     .iter()
@@ -207,7 +219,13 @@ unsafe fn paint(hwnd: H, panels: &[Panel], desk: Option<&Desk>) -> Result<()> {
             if line.starts_with("C\t") {
                 let mut fields: Vec<_> = line.split('\t').map(str::to_owned).collect();
                 let (draft, status, pending) = d.fields(slot, !d.enabled(slot));
-                fields[4] = status.into();
+                let (owner, id) = &d.routes[slot];
+                fields[11] = u8::from(d.enabled(slot) && d.more[*owner].contains(id)).to_string();
+                fields[4] = if !d.error && (d.queued(slot) || d.uncertain(slot)) {
+                    String::new()
+                } else {
+                    status.into()
+                };
                 if let Some(text) = d.pending_text(slot) {
                     fields[3] = format!(
                         "Pendiente · {}",
@@ -303,6 +321,13 @@ unsafe fn pump(
                                 _ => {}
                             }
                         }
+                        "more" if d.enabled(index) => {
+                            let (i, id) = &d.routes[index];
+                            if d.more[*i].remove(id) {
+                                let _ = workers[*i].stop.send(Command::More(id.clone()));
+                                repaint = true;
+                            }
+                        }
                         "open" if d.enabled(index) => {
                             let (i, id) = &d.routes[index];
                             let _ = workers[*i].stop.send(Command::Open(id.clone()));
@@ -343,7 +368,8 @@ unsafe fn pump(
         }
         if let Some(d) = desk.as_deref_mut() {
             match &update {
-                Update::Read(_, h) => {
+                Update::Read(_, h, more) => {
+                    d.more[i].clone_from(more);
                     let waiting: Vec<_> = (0..d.routes.len())
                         .filter(|&slot| {
                             d.routes[slot].0 == i

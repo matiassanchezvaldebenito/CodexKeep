@@ -10,11 +10,53 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, &'static str>;
+// One small window per thread. Expand only on an explicit user request.
+#[derive(Default, Clone)]
+pub struct Windows {
+    limits: std::collections::HashMap<String, usize>,
+    pub more: std::collections::HashSet<String>,
+}
+impl Windows {
+    fn limit(&self, id: &str) -> usize {
+        self.limits.get(id).copied().unwrap_or(4)
+    }
+    fn record(&mut self, id: &str, page: &Value) {
+        if self.limit(id) < 25 && page["nextCursor"].as_str().is_some_and(|s| !s.is_empty()) {
+            self.more.insert(id.into());
+        } else {
+            self.more.remove(id);
+        }
+    }
+    pub fn expand(&mut self, id: &str) {
+        if self.more.remove(id) {
+            self.limits.insert(id.into(), (self.limit(id) + 8).min(25));
+        }
+    }
+}
+#[test]
+fn expand_only_selected_thread_and_profile() {
+    let mut windows = Windows::default();
+    let other = Windows::default();
+    let page = json!({"nextCursor":"cursor"});
+    for expected in [12, 20, 25, 25] {
+        windows.record("a", &page);
+        windows.expand("a");
+        windows.expand("a");
+        assert_eq!(windows.limit("a"), expected);
+        assert_eq!(windows.limit("b"), 4);
+        assert_eq!(other.limit("a"), 4);
+    }
+    windows.record("b", &page);
+    windows.record("b", &json!({"nextCursor":null}));
+    windows.expand("b");
+    assert_eq!(windows.limit("b"), 4);
+}
 pub struct Reader {
     child: Child,
     stdin: ChildStdin,
     events: Receiver<Value>,
     id: u64,
+    pub windows: Windows,
     pub recent: crate::outbox::History,
 }
 impl Drop for Reader {
@@ -71,6 +113,7 @@ impl Reader {
             stdin,
             events,
             id: 0,
+            windows: Windows::default(),
             recent: Default::default(),
         };
         r.call("initialize",json!({"clientInfo":{"name":"codex_matrix","title":"CodexKeep","version":"0.1.0"},"capabilities":{"experimentalApi":true}}))?;
@@ -144,9 +187,12 @@ impl Reader {
     pub fn history(&mut self, id: &str) -> Result<Vec<(bool, String)>> {
         let v = self.call(
             "thread/turns/list",
-            json!({"threadId":id,"limit":4,"itemsView":"full","sortDirection":"desc"}),
+            json!({"threadId":id,"limit":self.windows.limit(id),"itemsView":"full","sortDirection":"desc"}),
         )?;
-        self.recent.insert(id.to_owned(), crate::outbox::turns(&v));
+        self.windows.record(id, &v);
+        let mut turns = crate::outbox::turns(&v);
+        turns.truncate(4);
+        self.recent.insert(id.to_owned(), turns);
         history(&v)
     }
 }

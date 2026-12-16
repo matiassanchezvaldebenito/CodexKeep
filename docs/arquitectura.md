@@ -8,7 +8,7 @@ La [ventana](../Rust/Next/native.rs) captura acciones de teclado y ratón y dibu
 
 Cada perfil tiene un trabajador que se comunica con un proceso de Codex App Server por entrada y salida estándar. El [cliente del protocolo](../Rust/Next/engine/reader.rs) identifica cada solicitud y espera la respuesta correspondiente. El protocolo es experimental. La ventana oficial de Codex y CodexKeep pueden actualizarse en momentos distintos.
 
-El [control de identidad](../Rust/Next/engine/sync.rs) verifica el usuario y el espacio de trabajo antes y después de consultar los hilos. Cada actualización contiene hasta cuatro turnos recientes por cuadro. Una desconexión conserva el historial visible y espacia los reintentos de lectura. Un cambio de identidad oculta los mensajes y la cuota del perfil afectado.
+El [control de identidad](../Rust/Next/engine/sync.rs) verifica el usuario y el espacio de trabajo antes y después de consultar los hilos. Cada cuadro comienza con cuatro turnos recientes como máximo. La acción **Cargar anteriores** amplía solo el cuadro solicitado hasta 25 turnos. La comprobación de entregas utiliza los últimos cuatro para que ampliar el historial no altere las decisiones de envío. Una desconexión conserva el historial visible y espacia los reintentos de lectura. Un cambio de identidad oculta los mensajes y la cuota del perfil afectado.
 
 La [cuota disponible](../Rust/Next/engine/limits.rs) pertenece a la cuenta. Con una cuenta se muestra en el encabezado. Con varias se repite en cada cuadro de la cuenta correspondiente. Dos cuadros del mismo perfil comparten ese límite.
 

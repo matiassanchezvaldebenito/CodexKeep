@@ -127,6 +127,7 @@ pub struct Request {
 pub enum Command {
     Submit(Request),
     Open(String),
+    More(String),
     Stop,
 }
 #[derive(Clone, Copy, PartialEq)]

@@ -21,7 +21,7 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
     if !ACTIVE.get()
         || !matches!(
             action,
-            "closing" | "draft" | "send" | "queue" | "cancelNext" | "resolve" | "open"
+            "closing" | "draft" | "send" | "queue" | "cancelNext" | "more" | "resolve" | "open"
         )
     {
         return false;
@@ -50,6 +50,7 @@ pub struct Desk {
     pub routes: Vec<(usize, String)>,
     active: Vec<bool>,
     recent: Vec<History>,
+    pub more: Vec<std::collections::HashSet<String>>,
     dirty: bool,
     pub error: bool,
 }
@@ -152,6 +153,7 @@ impl Desk {
                 routes,
                 active: vec![false; n],
                 recent: vec![History::new(); n],
+                more: vec![Default::default(); n],
                 dirty: false,
                 error: false,
             },
