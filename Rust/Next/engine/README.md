@@ -8,9 +8,17 @@ Desde Rust/Next, con PowerShell 7, Cargo, Rust MSVC x64, las herramientas de C++
 
 ## Espacio de trabajo con envíos reales
 
-Para probar con la cuenta actual utiliza un archivo JSON privado fuera del repositorio con un arreglo de uno a seis identificadores de hilos dedicados a ensayos. Para varias cuentas, usa en su lugar el arreglo de perfiles descrito al final. El archivo no debe contener contraseñas ni tokens. La importación verifica la identidad y la existencia de los hilos. Los identificadores del archivo de entrada siguen siendo privados y la aplicación no modifica ese archivo.
+Desde `Rust/Next`, ejecuta `./Start-CodexKeep.ps1` con la sesión de Codex abierta. Al iniciar sin datos previos se verifica la cuenta predeterminada y se crea un espacio vacío para ese usuario y espacio de trabajo. Pulsa **Añadir el primer chat** o **Añadir chat**. Elige un perfil configurado y selecciona un hilo reciente. También puedes escribir el título, el nombre del proyecto o una ruta absoluta de carpeta. Confirma con **Añadir** o con un doble clic.
 
-Desde Rust/Next, en la primera apertura ejecuta ./Start-CodexKeep.ps1 -Import <ruta-del-archivo>. Para volver a abrir usa ./Start-CodexKeep.ps1 sin argumentos. Equivale a iniciar CodexKeep.exe --keep con la ruta absoluta de codex.exe y, solo la primera vez, el archivo de importación. La aplicación rechaza una segunda importación sobre los datos existentes.
+Se muestra una primera página de conversaciones recientes. Cada búsqueda consulta hasta ocho páginas de hilos entre todos los proyectos y devuelve hasta 60 coincidencias. Al cerrar el selector se deja terminar la consulta en curso y se omiten las páginas restantes. Al seleccionar un resultado, comprueba su carpeta antes de añadirlo. Espera a que se cargue el historial para enviar el primer mensaje. La búsqueda por proyecto depende de que el servidor local admita el catálogo de proyectos. Si la cuenta cambia o el hilo no se puede verificar, la aplicación no incorpora la selección.
+
+### Importación inicial opcional
+
+Para abrir un conjunto predefinido en la primera ejecución, prepara un archivo JSON privado fuera del repositorio con un arreglo de uno a seis identificadores de hilos dedicados a ensayos. Para varias cuentas, usa en su lugar el arreglo de perfiles descrito al final. El archivo no debe contener contraseñas ni tokens. La importación verifica la identidad y la existencia de los hilos. Los identificadores del archivo de entrada siguen siendo privados y la aplicación no modifica ese archivo.
+
+Desde `Rust/Next`, ejecuta `./Start-CodexKeep.ps1 -Import <ruta-del-archivo>`. Puedes importar si abriste la aplicación y conservas intacto el espacio vacío inicial. Retirar todos los cuadros de un espacio usado no habilita otra importación. Para volver a abrirlo ejecuta `./Start-CodexKeep.ps1` sin argumentos.
+
+### Envíos
 
 Enter envía texto real y Mayús + Enter inserta una línea. El turno puede consumir cuota y ejecutar herramientas en Codex. Cada cuadro admite un envío pendiente y una instrucción adicional en cola. Mientras se procesa el primero, escribe el segundo y pulsa Enter. Puedes seguir escribiendo otro borrador. Para retirar el segundo antes de su envío usa Recuperar mensaje en cola. La cola de Desktop necesita que la cuenta correspondiente esté activa. En el perfil predeterminado, si el mensaje permanece en cola, CodexKeep intenta abrir el mismo hilo en Desktop. Para perfiles con directorio propio no se abre el enlace global de Windows porque ese enlace no permite seleccionar la cuenta. Abre el hilo desde la sesión correspondiente.
 
@@ -20,7 +28,7 @@ En el modo interactivo, arrastra el encabezado de un cuadro y suéltalo sobre ot
 
 ## Retirar y recuperar cuadros
 
-La **×** del encabezado retira el cuadro de la ventana y conserva la conversación de Codex. **Deshacer** recupera los cuadros en orden inverso, incluso al reabrir CodexKeep con la ventana vacía. Se conservan el borrador, el título y la nota de cada hilo. Si hay una instrucción pendiente, en cola o de entrega incierta, resuelve su estado antes de retirar el cuadro.
+La **×** del encabezado retira el cuadro de la ventana y conserva la conversación de Codex. **Deshacer** recupera hasta 20 cuadros retirados en orden inverso, incluso al reabrir CodexKeep con la ventana vacía. Se conservan el borrador, el título y la nota de cada hilo. Si hay una instrucción pendiente, en cola o de entrega incierta, resuelve su estado antes de retirar el cuadro.
 
 Al procesar el retiro, el lector deja de consultar el historial de ese hilo. Una lectura ya iniciada puede terminar. El perfil sigue verificando la cuenta y la cuota. Al restaurar el cuadro se vuelve a solicitar el historial reciente.
 
@@ -38,7 +46,7 @@ Los cambios de borrador se guardan cada 300 ms si hay cambios y al cerrar normal
 
 La instrucción adicional solo se libera si el último turno coincide con el pendiente y está completado. Una interrupción provisional sin fecha de término mantiene la espera. Tras reiniciar, perder conexión o detectar un fallo, la aplicación devuelve la instrucción al borrador por delante del texto que estabas escribiendo. No cambia de cuenta para enviarla.
 
-Faltan el selector de cuentas y chats, administración completa de cuadros, adjuntos, modo directo, cancelación y bandeja. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
+Faltan la creación de conversaciones, la administración de perfiles desde la interfaz, adjuntos, modo directo, cancelación y bandeja. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
 
 La comprobación opcional --check-live requiere dos argumentos adicionales, la ruta absoluta de codex.exe y la de un archivo privado con seis identificadores de hilos de ensayo distintos, uno por línea. Solo realiza una consulta de cuota y lee hasta cuatro turnos recientes por hilo. Ejecuta desde una carpeta de prueba. check.log contiene contadores y estado de la comprobación. No incluir el archivo de identificadores en Git.
 

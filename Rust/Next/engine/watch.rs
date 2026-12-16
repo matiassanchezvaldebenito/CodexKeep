@@ -1,7 +1,9 @@
 use crate::{
+    catalog::{self, Chat},
     desk::{self, Desk, Detail},
     details::{Editor, Outcome},
     outbox::{Command, History, State},
+    picker::{self, Picker},
 };
 use crate::{
     limits::Account,
@@ -29,19 +31,21 @@ enum Update {
     Ready(Snapshot),
     Read(Snapshot, History, std::collections::HashSet<String>),
     Sent(String, String, State),
+    Matches(u64, Result<Vec<Chat>>),
+    Selected(u64, Result<Chat>),
     Offline,
     Locked,
     Unchanged,
 }
 struct Worker {
-    stop: Sender<Command>,
+    commands: Sender<Command>,
     join: thread::JoinHandle<()>,
 }
 fn spawn(
     hwnd: H,
     index: usize,
     exe: PathBuf,
-    profile: Profile,
+    mut profile: Profile,
     tx: Sender<(usize, Update)>,
     mode: &str,
     hidden: std::collections::HashSet<String>,
@@ -49,7 +53,7 @@ fn spawn(
     let writable = mode == "--keep";
     let check = mode == "--check-watch";
     let monitor = matches!(mode, "--soak" | "--check-soak");
-    let (stop, rx) = mpsc::channel();
+    let (commands, rx) = mpsc::channel();
     let join = thread::spawn(move || {
         let mut guard = Guard::new(&profile);
         guard.hidden = hidden;
@@ -130,8 +134,35 @@ fn spawn(
                         break;
                     }
                 }
-                Ok(Command::Hidden(ids)) if writable => {
-                    for id in &ids {
+                Ok(Command::Search(ticket, term, lifetime)) if writable => {
+                    let result = rpc.as_mut().ok_or("Cuenta no disponible").and_then(|r| {
+                        catalog::search_with_cancel(r, &profile, &term, || {
+                            lifetime.strong_count() == 0
+                        })
+                    });
+                    if tx.send((index, Update::Matches(ticket, result))).is_err()
+                        || unsafe { PostMessageW(hwnd, UPDATE, 0, 0) } == 0
+                    {
+                        break;
+                    }
+                }
+                Ok(Command::Select(ticket, id)) if writable => {
+                    let result = rpc
+                        .as_mut()
+                        .ok_or("Cuenta no disponible")
+                        .and_then(|r| catalog::verify(r, &profile, &id));
+                    if tx.send((index, Update::Selected(ticket, result))).is_err()
+                        || unsafe { PostMessageW(hwnd, UPDATE, 0, 0) } == 0
+                    {
+                        break;
+                    }
+                }
+                Ok(Command::SetThreads(threads, ids)) if writable => {
+                    for id in profile
+                        .ids
+                        .iter()
+                        .filter(|id| !threads.contains(id) || ids.contains(*id))
+                    {
                         windows.reset(id);
                         last_history.remove(id);
                         if let Some(r) = rpc.as_mut() {
@@ -139,6 +170,7 @@ fn spawn(
                             r.recent.remove(id);
                         }
                     }
+                    profile.ids = threads;
                     guard.hidden = ids;
                     previous = None;
                 }
@@ -158,7 +190,7 @@ fn spawn(
             }
         }
     });
-    Worker { stop, join }
+    Worker { commands, join }
 }
 struct Panel {
     account: Account,
@@ -168,7 +200,7 @@ struct Panel {
 impl Panel {
     fn apply(&mut self, update: Update) {
         match update {
-            Update::Sent(_, _, _) => {}
+            Update::Sent(_, _, _) | Update::Matches(..) | Update::Selected(..) => {}
             Update::Ready(data) | Update::Read(data, _, _) => {
                 if data
                     .chats
@@ -207,9 +239,10 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
         None => "Solo lectura",
     };
     let mut text = format!(
-        "{title}\t{}\t{}\n",
+        "{title}\t{}\t{}\t{}\n",
         u8::from(desk.is_some_and(Desk::can_undo)),
-        crate::clean(crate::limits::header(&accounts))
+        crate::clean(crate::limits::header(&accounts)),
+        u8::from(desk.is_some())
     );
     let cards = panels
         .iter()
@@ -230,6 +263,20 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
         if let Some(d) = desk {
             let (draft, status, pending) = d.fields(slot, !d.enabled(slot));
             let (owner, id) = &d.routes[slot];
+            // Removing an older hidden entry can shift local indices. Keep the
+            // editor identity bound to the account and thread, not the index.
+            use std::hash::{Hash, Hasher};
+            let mut identity = std::collections::hash_map::DefaultHasher::new();
+            d.routes[slot].hash(&mut identity);
+            fields[0] = format!("{:016x}", identity.finish());
+            if let Some((title, cwd)) = d.metadata(slot) {
+                if !title.is_empty() {
+                    fields[1] = crate::clean(title);
+                }
+                if !cwd.is_empty() {
+                    fields[2] = crate::clean(cwd);
+                }
+            }
             fields[10] = u8::from(d.enabled(slot) && d.more[*owner].contains(id)).to_string();
             fields[3] = if !d.error && (d.queued(slot) || d.uncertain(slot)) {
                 String::new()
@@ -294,20 +341,40 @@ enum LayoutAction {
     Move(usize, usize),
     Discard(usize),
     Undo,
+    Add(usize, Chat),
 }
-fn apply_layout(d: &mut Desk, action: LayoutAction, workers: &[Worker]) -> Result<()> {
+fn apply_layout(
+    d: &mut Desk,
+    action: LayoutAction,
+    workers: &[Worker],
+    panels: &mut [Panel],
+) -> Result<()> {
     let before: Vec<_> = (0..workers.len()).map(|i| hidden(d, i)).collect();
     match action {
         LayoutAction::Discard(position) => d.discard(position)?,
         LayoutAction::Undo => d.undo()?,
+        LayoutAction::Add(i, chat) => d.add_thread(i, &chat.id, &chat.title, &chat.cwd)?,
         LayoutAction::Move(from, to) => return d.move_card(from, to),
     }
     for (i, old) in before.into_iter().enumerate() {
         let next = hidden(d, i);
-        if next != old {
+        let threads: Vec<_> = d
+            .routes
+            .iter()
+            .filter(|(owner, _)| *owner == i)
+            .map(|(_, id)| id.clone())
+            .collect();
+        let panel = &mut panels[i];
+        if next != old || panel.chats.iter().map(|(id, _)| id).ne(threads.iter()) {
+            let mut prior: std::collections::HashMap<_, _> =
+                std::mem::take(&mut panel.chats).into_iter().collect();
+            panel.chats = threads
+                .iter()
+                .map(|id| (id.clone(), prior.remove(id).unwrap_or_default()))
+                .collect();
             workers[i]
-                .stop
-                .send(Command::Hidden(next))
+                .commands
+                .send(Command::SetThreads(threads, next))
                 .map_err(|_| "Lector desconectado")?;
         }
     }
@@ -326,8 +393,45 @@ unsafe fn pump(
     let mut rounds = 0;
     let mut baseline = None;
     let mut editor: Option<Editor> = None;
+    let mut picker: Option<Picker> = None;
+    // A delayed result from a closed window must never satisfy a new request.
+    let mut ticket = 0u64;
+    let mut picker_owner = 0;
     while GetMessageW(&mut msg, 0, 0, 0) > 0 {
         if msg.0 != hwnd || msg.1 != UPDATE {
+            if let Some(window) = picker.as_mut() {
+                match window.handle(&mut msg) {
+                    picker::Action::Pass => {}
+                    picker::Action::Handled => continue,
+                    picker::Action::Close => {
+                        picker = None;
+                        continue;
+                    }
+                    picker::Action::Search(owner, term) => {
+                        ticket += 1;
+                        picker_owner = owner;
+                        if workers.get(owner).is_none_or(|w| {
+                            w.commands
+                                .send(Command::Search(ticket, term, window.lifetime()))
+                                .is_err()
+                        }) {
+                            window.error("No se pudo consultar la cuenta");
+                        }
+                        continue;
+                    }
+                    picker::Action::Select(owner, id) => {
+                        ticket += 1;
+                        if owner != picker_owner
+                            || workers.get(owner).is_none_or(|w| {
+                                w.commands.send(Command::Select(ticket, id)).is_err()
+                            })
+                        {
+                            window.error("Comprueba la cuenta seleccionada");
+                        }
+                        continue;
+                    }
+                }
+            }
             if let (Some(e), Some(d)) = (editor.as_ref(), desk.as_deref_mut()) {
                 match e.handle(&mut msg, |value| d.set_detail(e.slot, e.field, value)) {
                     Outcome::Handled => continue,
@@ -348,11 +452,30 @@ unsafe fn pump(
                 for (action, position, text) in desk::actions() {
                     let index = match d.slot_at(position) {
                         Some(slot) => slot,
-                        None if action == "closing" || action == "undo" => position,
+                        None if matches!(action.as_str(), "closing" | "undo" | "add") => position,
                         None => continue,
                     };
                     match action.as_str() {
                         "draft" => d.draft(index, text),
+                        "add" if d.visible_count() < 6 && picker.is_none() && editor.is_none() => {
+                            picker = Picker::open(hwnd, workers.len());
+                            if let Some(window) = picker.as_mut() {
+                                ticket += 1;
+                                picker_owner = 0;
+                                if workers[0]
+                                    .commands
+                                    .send(Command::Search(ticket, String::new(), window.lifetime()))
+                                    .is_err()
+                                {
+                                    window.error("No se pudo consultar la cuenta");
+                                }
+                            } else {
+                                let text = "No se pudo abrir el selector de chats.\0"
+                                    .encode_utf16()
+                                    .collect::<Vec<_>>();
+                                MessageBoxW(hwnd, text.as_ptr(), std::ptr::null(), 16);
+                            }
+                        }
                         "move" if editor.is_none() => {
                             layout = text
                                 .parse::<usize>()
@@ -396,7 +519,7 @@ unsafe fn pump(
                             if let Ok(req) = d.prepare(index, &text) {
                                 let i = d.routes[index].0;
                                 if let Err(mpsc::SendError(Command::Submit(req))) =
-                                    workers[i].stop.send(Command::Submit(req))
+                                    workers[i].commands.send(Command::Submit(req))
                                 {
                                     d.response(i, &req.thread, &req.client, State::NotSent);
                                 }
@@ -415,7 +538,7 @@ unsafe fn pump(
                                 }
                                 7 => {
                                     let (i, id) = &d.routes[index];
-                                    let _ = workers[*i].stop.send(Command::Open(id.clone()));
+                                    let _ = workers[*i].commands.send(Command::Open(id.clone()));
                                 }
                                 _ => {}
                             }
@@ -423,13 +546,13 @@ unsafe fn pump(
                         "more" if d.enabled(index) => {
                             let (i, id) = &d.routes[index];
                             if d.more[*i].remove(id) {
-                                let _ = workers[*i].stop.send(Command::More(id.clone()));
+                                let _ = workers[*i].commands.send(Command::More(id.clone()));
                                 repaint = true;
                             }
                         }
                         "open" if d.enabled(index) => {
                             let (i, id) = &d.routes[index];
-                            let _ = workers[*i].stop.send(Command::Open(id.clone()));
+                            let _ = workers[*i].commands.send(Command::Open(id.clone()));
                         }
                         "closing" => {
                             if d.flush().is_ok() {
@@ -442,7 +565,7 @@ unsafe fn pump(
                     }
                 }
                 if let Some(action) = layout {
-                    if let Err(reason) = apply_layout(d, action, workers) {
+                    if let Err(reason) = apply_layout(d, action, workers, panels) {
                         let message = reason.encode_utf16().chain([0]).collect::<Vec<_>>();
                         MessageBoxW(hwnd, message.as_ptr(), std::ptr::null(), 48);
                     }
@@ -461,6 +584,46 @@ unsafe fn pump(
         }
         let Ok((i, update)) = rx.try_recv() else {
             continue;
+        };
+        let update = match update {
+            Update::Matches(request, result) => {
+                if request == ticket && i == picker_owner {
+                    if let Some(window) = picker.as_mut() {
+                        match result {
+                            Ok(chats) => window.results(i, chats),
+                            Err(e) => window.error(e),
+                        }
+                    }
+                }
+                continue;
+            }
+            Update::Selected(request, result) => {
+                if request == ticket && i == picker_owner {
+                    if let (Some(window), Some(d)) = (picker.as_mut(), desk.as_deref_mut()) {
+                        match result.and_then(|chat| {
+                            apply_layout(d, LayoutAction::Add(i, chat), workers, panels)
+                        }) {
+                            Ok(()) => {
+                                picker = None;
+                                paint(hwnd, panels, Some(d))?;
+                            }
+                            Err(e) => window.error(e),
+                        }
+                    }
+                }
+                continue;
+            }
+            // The reader may have completed a poll before it saw SetThreads.
+            Update::Read(ref snapshot, _, _)
+                if snapshot
+                    .chats
+                    .iter()
+                    .map(|c| &c.0)
+                    .ne(panels[i].chats.iter().map(|c| &c.0)) =>
+            {
+                continue
+            }
+            other => other,
         };
         if check {
             match (rounds, &update) {
@@ -487,7 +650,7 @@ unsafe fn pump(
                     for slot in waiting {
                         if let Ok(req) = d.prepare_queued(slot) {
                             if let Err(mpsc::SendError(Command::Submit(req))) =
-                                workers[i].stop.send(Command::Submit(req))
+                                workers[i].commands.send(Command::Submit(req))
                             {
                                 d.response(i, &req.thread, &req.client, State::NotSent);
                             }
@@ -501,9 +664,13 @@ unsafe fn pump(
             if matches!(
                 &update,
                 Update::Locked | Update::Sent(_, _, State::WrongOwner)
-            ) && editor.as_ref().is_some_and(|e| d.routes[e.slot].0 == i)
-            {
-                editor = None;
+            ) {
+                if editor.as_ref().is_some_and(|e| d.routes[e.slot].0 == i) {
+                    editor = None;
+                }
+                if picker_owner == i {
+                    picker = None;
+                }
             }
         }
         if matches!(&update, Update::Sent(_, _, State::WrongOwner)) {
@@ -552,7 +719,11 @@ pub unsafe fn run(
     mode: &str,
     mut desk: Option<Desk>,
 ) -> Result<String> {
-    sync::validate(&profiles)?;
+    if desk.is_some() {
+        sync::validate_desk(&profiles)?
+    } else {
+        sync::validate(&profiles)?
+    }
     let check = mode == "--check-watch";
     let monitor = if matches!(mode, "--soak" | "--check-soak") {
         if profiles.len() != 1 || profiles[0].ids.len() != 6 || desk.is_some() {
@@ -621,7 +792,7 @@ pub unsafe fn run(
     );
     desk::activate(false);
     for w in &workers {
-        let _ = w.stop.send(Command::Stop);
+        let _ = w.commands.send(Command::Stop);
     }
     for w in workers {
         let _ = w.join.join();
@@ -704,7 +875,7 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
     d.draft(1, "draft B".into());
     d.set_detail(0, Detail::Alias, "title A").unwrap();
     d.set_detail(0, Detail::Note, "private note").unwrap();
-    let panels = [Panel {
+    let mut panels = [Panel {
         account: Account {
             alias: "A".into(),
             quota: "70%".into(),
@@ -756,7 +927,7 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
         assert!(rendered.find("draft B").unwrap() < rendered.find("title A").unwrap());
         let (stop, commands) = mpsc::channel();
         let workers = [Worker {
-            stop,
+            commands: stop,
             join: thread::spawn(|| {}),
         }];
         for remaining in [1, 0] {
@@ -766,20 +937,33 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
             let actions = desk::actions();
             assert_eq!(actions.len(), 1);
             assert_eq!(actions[0].0, "discard");
-            apply_layout(&mut d, LayoutAction::Discard(actions[0].1), &workers).unwrap();
+            apply_layout(
+                &mut d,
+                LayoutAction::Discard(actions[0].1),
+                &workers,
+                &mut panels,
+            )
+            .unwrap();
             assert!(
-                matches!(commands.try_recv(),Ok(Command::Hidden(ids)) if ids.len()==2-remaining)
+                matches!(commands.try_recv(),Ok(Command::SetThreads(_,ids)) if ids.len()==2-remaining)
             );
             paint(hwnd, &panels, Some(&d)).unwrap();
             assert_eq!(native::inspect_matrix(remaining, 7), -1);
         }
         assert!(!frame(&panels, Some(&d)).contains("draft"));
         let scale = GetDpiForSystem() as H;
+        let mut bounds = Rect::default();
+        GetClientRect(hwnd, &mut bounds);
+        let center = (bounds.2 as H / 2) | (((bounds.3 as H / 2) + 40 * scale / 96) << 16);
+        SendMessageW(hwnd, 0x201, 1, center);
+        assert_eq!(desk::actions()[0].0, "add");
         for count in [1, 2] {
             SendMessageW(hwnd, 0x201, 1, 300 * scale / 96 | ((20 * scale / 96) << 16));
             assert_eq!(desk::actions()[0].0, "undo");
-            apply_layout(&mut d, LayoutAction::Undo, &workers).unwrap();
-            assert!(matches!(commands.try_recv(),Ok(Command::Hidden(ids)) if ids.len()==2-count));
+            apply_layout(&mut d, LayoutAction::Undo, &workers, &mut panels).unwrap();
+            assert!(
+                matches!(commands.try_recv(),Ok(Command::SetThreads(_,ids)) if ids.len()==2-count)
+            );
             paint(hwnd, &panels, Some(&d)).unwrap();
             assert_eq!(d.visible_count(), count);
         }
@@ -792,4 +976,73 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
         fs::remove_file(root.join(name)).unwrap();
     }
     fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn add_to_earlier_profile_preserves_neighbor_and_routes_reads() {
+    use std::{env, fs};
+    let root = env::temp_dir().join(format!("CodexKeep-add-{}", std::process::id()));
+    let a = root.join("a");
+    let b = root.join("b");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    let first = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    let second = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    let config = serde_json::json!([
+        {"home":a,"userId":"A","chatgptAccountId":"workspace","threads":[first]},
+        {"home":b,"userId":"B","chatgptAccountId":"workspace","threads":[first]}
+    ]);
+    let (_, mut d) = Desk::load(&root, Some(config)).unwrap();
+    let mut panels = Vec::new();
+    let mut workers = Vec::new();
+    let mut receivers = Vec::new();
+    for i in 0..2 {
+        d.observe(i, Some(History::from([(first.to_owned(), Vec::new())])));
+        panels.push(Panel {
+            account: Account {
+                alias: format!("Account {i}"),
+                quota: "70%".into(),
+            },
+            chats: vec![(first.to_owned(), vec![(false, format!("answer {i}"))])],
+            status: "ok",
+        });
+        let (commands, rx) = mpsc::channel();
+        workers.push(Worker {
+            commands,
+            join: thread::spawn(|| {}),
+        });
+        receivers.push(rx);
+    }
+    d.draft(1, "neighbor".into());
+    let add = || {
+        LayoutAction::Add(
+            0,
+            Chat {
+                id: second.into(),
+                title: "Test title".into(),
+                cwd: "folder".into(),
+            },
+        )
+    };
+    apply_layout(&mut d, add(), &workers, &mut panels).unwrap();
+    assert!(apply_layout(&mut d, add(), &workers, &mut panels).is_err());
+    assert!(
+        matches!(receivers[0].try_recv(),Ok(Command::SetThreads(ids,hidden)) if ids==[first,second] && hidden.is_empty())
+    );
+    assert!(receivers[1].try_recv().is_err());
+    let rendered = frame(&panels, Some(&d));
+    assert!(rendered.contains("Test title\tfolder"));
+    assert!(rendered.find("answer 1").unwrap() < rendered.find("Test title").unwrap());
+    let request = d.prepare(d.slot_at(1).unwrap(), "neighbor").unwrap();
+    assert_eq!(request.owner.0, "B");
+    assert_eq!(request.thread, first);
+    assert_eq!(panels[0].chats.len(), 2);
+    assert_eq!(panels[1].chats.len(), 1);
+    drop(d);
+    for name in ["workspace.dpapi", "workspace.lock"] {
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    for dir in [a, b, root] {
+        fs::remove_dir(dir).unwrap()
+    }
 }

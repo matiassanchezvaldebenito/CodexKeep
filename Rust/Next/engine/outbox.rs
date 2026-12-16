@@ -128,7 +128,9 @@ pub enum Command {
     Submit(Request),
     Open(String),
     More(String),
-    Hidden(std::collections::HashSet<String>),
+    SetThreads(Vec<String>, std::collections::HashSet<String>),
+    Search(u64, String, std::sync::Weak<()>),
+    Select(u64, String),
     Stop,
 }
 #[derive(Clone, Copy, PartialEq)]

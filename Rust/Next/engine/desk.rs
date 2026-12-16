@@ -30,6 +30,7 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
                 | "resolve"
                 | "open"
                 | "move"
+                | "add"
                 | "discard"
                 | "undo"
                 | "rename"
@@ -72,9 +73,9 @@ impl Detail {
 pub struct Desk {
     store: Vault,
     data: Value,
-    // Fixed routing for this window, derived solely from the encrypted profile list.
+    // Routes are grouped by profile. A route change reindexes the entire layout atomically.
     pub routes: Vec<(usize, String)>,
-    // Display positions map to stable slots. Worker replies never use positions.
+    // Worker replies use profile and thread ID, never display positions or slots.
     order: Vec<usize>,
     // Oldest removal first. The hidden slots form the suffix of order.
     hidden: Vec<(usize, usize)>,
@@ -116,7 +117,10 @@ pub fn open(args: &[String]) -> Result<(PathBuf, Vec<Profile>, Desk)> {
             Ok::<Value, &'static str>(config)
         })
         .transpose()?;
-    let (profiles, d) = Desk::load(&root, init)?;
+    let (profiles, d) = Desk::load_or_create(&root, init, || {
+        let mut rpc = crate::reader::Reader::open(Path::new(&args[1]))?;
+        rpc.identity()
+    })?;
     Ok((args[1].clone().into(), profiles, d))
 }
 // Preserve both texts, including whitespace or an intentional repeated prompt.
@@ -158,17 +162,24 @@ fn removals(
     order: &[usize],
     routes: &[(usize, String)],
 ) -> Result<Vec<(usize, usize)>> {
-    let Some(saved) = data.get("hidden") else {
-        return Ok(Vec::new());
-    };
     let invalid = "Historial de cuadros retirados no válido";
+    let Some(saved) = data.get("hidden") else {
+        return if order.len() <= sync::MAX_VISIBLE {
+            Ok(Vec::new())
+        } else {
+            Err(invalid)
+        };
+    };
     let stack: Vec<(usize, usize)> = serde_json::from_value(saved.clone()).map_err(|_| invalid)?;
     let visible = order.len().checked_sub(stack.len()).ok_or(invalid)?;
+    if visible > sync::MAX_VISIBLE || stack.len() > sync::MAX_HIDDEN {
+        return Err(invalid);
+    }
     for (i, &(slot, position)) in stack.iter().enumerate() {
         // order is already a complete permutation. Validate the original
         // position against the number of panes just before that removal.
         if order[visible + i] != slot
-            || position >= order.len() - i
+            || position >= (order.len() - i).min(sync::MAX_VISIBLE)
             || !removable(&data["state"][state_key(data, &routes[slot])])
         {
             return Err(invalid);
@@ -189,9 +200,17 @@ impl Desk {
         self.order[..self.visible_count()].get(position).copied()
     }
     fn save_layout(&mut self, order: Vec<usize>, hidden: Vec<(usize, usize)>) -> Result<()> {
-        // Commit order, undo stack and any dirty drafts together. Leave all
-        // live mappings untouched on failure, including the previous dirty flag.
-        let mut next = self.data.clone();
+        self.save_routes(self.data.clone(), self.routes.clone(), order, hidden)
+    }
+    // Commit profile membership, order, undo stack and drafts together.
+    // On failure all previous in-memory routes and editor state remain intact.
+    fn save_routes(
+        &mut self,
+        mut next: Value,
+        routes: Vec<(usize, String)>,
+        order: Vec<usize>,
+        hidden: Vec<(usize, usize)>,
+    ) -> Result<()> {
         next["order"] = json!(order);
         next["hidden"] = json!(hidden);
         if let Err(e) = self.store.save(&next) {
@@ -199,10 +218,75 @@ impl Desk {
             return Err(e);
         }
         self.data = next;
+        self.routes = routes;
         self.order = order;
         self.hidden = hidden;
         self.error = false;
         self.dirty = false;
+        Ok(())
+    }
+    pub fn metadata(&self, slot: usize) -> Option<(&str, &str)> {
+        if !self.enabled(slot) {
+            return None;
+        }
+        let item = &self.data["state"][self.key(slot)];
+        Some((item["title"].as_str()?, item["cwd"].as_str()?))
+    }
+    // The worker has already checked the live identity and verified this
+    // specific ID. Recheck the local session before changing its routes.
+    pub fn add_thread(&mut self, owner: usize, id: &str, title: &str, cwd: &str) -> Result<()> {
+        if self.active.get(owner) != Some(&true) {
+            return Err("cuenta sin verificar");
+        }
+        if self.visible_count() >= sync::MAX_VISIBLE {
+            return Err("Ya hay seis cuadros activos.");
+        }
+        let mut routes = self.routes.clone();
+        let mut order = self.order.clone();
+        let mut hidden = self.hidden.clone();
+        let mut data = self.data.clone();
+        let slot = if let Some(slot) = routes
+            .iter()
+            .position(|(i, t)| *i == owner && t.eq_ignore_ascii_case(id))
+        {
+            let index = hidden
+                .iter()
+                .position(|(s, _)| *s == slot)
+                .ok_or("El hilo ya está visible.")?;
+            hidden.remove(index);
+            order.remove(self.visible_count() + index);
+            slot
+        } else {
+            let threads = data["profiles"][owner]["threads"]
+                .as_array_mut()
+                .ok_or("perfil inválido")?;
+            threads.push(json!(id));
+            sync::desk_profiles(&data["profiles"])?;
+            // Insertion into an earlier profile shifts slots for later profiles.
+            let insert = routes.partition_point(|(i, _)| *i <= owner);
+            routes.insert(insert, (owner, id.to_owned()));
+            for s in order.iter_mut().chain(hidden.iter_mut().map(|(s, _)| s)) {
+                if *s >= insert {
+                    *s += 1;
+                }
+            }
+            insert
+        };
+        order.insert(self.visible_count(), slot);
+        let key = state_key(&data, &routes[slot]);
+        let item = &mut data["state"][&key];
+        if !item.is_null() && !item.is_object() {
+            return Err("Estado de hilo incorrecto");
+        }
+        if !removable(item) {
+            return Err("Hay un envío pendiente para ese hilo.");
+        }
+        item["title"] = json!(title);
+        item["cwd"] = json!(cwd);
+        self.save_routes(data, routes, order, hidden)?;
+        // Never submit against stale history from a previously removed route.
+        self.recent[owner].remove(&self.routes[slot].1);
+        self.more[owner].remove(&self.routes[slot].1);
         Ok(())
     }
     pub fn move_card(&mut self, from: usize, to: usize) -> Result<()> {
@@ -230,12 +314,37 @@ impl Desk {
         next.push(slot);
         let mut hidden = self.hidden.clone();
         hidden.push((slot, position));
-        self.save_layout(next, hidden)
+        if hidden.len() <= sync::MAX_HIDDEN {
+            return self.save_layout(next, hidden);
+        }
+        // Evict only the route. Its private state stays keyed by identity and
+        // thread, so selecting that thread again brings back drafts and notes.
+        let (expired, _) = hidden.remove(0);
+        let mut routes = self.routes.clone();
+        let (owner, id) = routes.remove(expired);
+        let mut data = self.data.clone();
+        data["profiles"][owner]["threads"]
+            .as_array_mut()
+            .ok_or("perfil inválido")?
+            .retain(|v| v.as_str() != Some(id.as_str()));
+        next.retain(|s| *s != expired);
+        for s in next.iter_mut().chain(hidden.iter_mut().map(|(s, _)| s)) {
+            if *s > expired {
+                *s -= 1;
+            }
+        }
+        self.save_routes(data, routes, next, hidden)?;
+        self.recent[owner].remove(&id);
+        self.more[owner].remove(&id);
+        Ok(())
     }
     pub fn can_undo(&self) -> bool {
-        !self.hidden.is_empty()
+        self.visible_count() < sync::MAX_VISIBLE && !self.hidden.is_empty()
     }
     pub fn undo(&mut self) -> Result<()> {
+        if !self.can_undo() {
+            return Err("No hay espacio o cuadros para recuperar");
+        }
         let mut hidden = self.hidden.clone();
         let (slot, position) = hidden.pop().ok_or("No hay cuadros para recuperar")?;
         let mut next = self.order.clone();
@@ -245,21 +354,43 @@ impl Desk {
         next.insert(position, slot);
         self.save_layout(next, hidden)
     }
+    #[cfg(test)]
     pub fn load(root: &Path, init: Option<Value>) -> Result<(Vec<Profile>, Self)> {
+        Self::load_or_create(root, init, || Err("Falta un espacio cifrado compatible."))
+    }
+    fn initial_workspace((user, workspace): &sync::Owner) -> Value {
+        let profiles = json!([{"userId":user,"chatgptAccountId":workspace,"threads":[]}]);
+        json!({"version":1,"profiles":profiles,"state":{}})
+    }
+    fn load_or_create(
+        root: &Path,
+        init: Option<Value>,
+        identity: impl FnOnce() -> Result<sync::Owner>,
+    ) -> Result<(Vec<Profile>, Self)> {
         let store = Vault::open(root)?;
         let mut data = store.load()?;
         if let Some(config) = init {
             if data != json!({}) {
-                return Err("Ya hay datos. Abre sin importar de nuevo.");
+                // Only replace the exact first-run placeholder. An empty view
+                // can still have hidden routes, drafts or other private state.
+                let profiles = sync::desk_profiles(&data["profiles"])?;
+                let owner = profiles[0].owner.as_ref().ok_or("Perfil sin verificar")?;
+                if data != Self::initial_workspace(owner) {
+                    return Err("Ya hay datos. Abre sin importar de nuevo.");
+                }
             }
             sync::parse_profiles(&config)?;
             data = json!({"version":1,"profiles":config,"state":{}});
+            store.save(&data)?;
+        } else if data == json!({}) {
+            data = Self::initial_workspace(&identity()?);
+            sync::desk_profiles(&data["profiles"])?;
             store.save(&data)?;
         }
         if data["version"] != 1 || !data["state"].is_object() {
             return Err("Falta un espacio cifrado compatible.");
         }
-        let profiles = sync::parse_profiles(&data["profiles"])?;
+        let profiles = sync::desk_profiles(&data["profiles"])?;
         // A queue can be promoted only in the session that created it.
         let count = profiles.iter().map(|p| p.ids.len()).sum();
         let order = display_order(&data, count)?;
@@ -566,6 +697,10 @@ impl Desk {
             "Sin conexión"
         } else if item["queued"].is_string() {
             "En cola · Recuperar"
+        } else if pending.is_null()
+            && !self.recent[self.routes[slot].0].contains_key(&self.routes[slot].1)
+        {
+            "Cargando historial · Espera para enviar"
         } else if pending.is_null() {
             "Enter para enviar"
         } else if pending["hold"] != true && pending["accepted"] == true {
@@ -691,6 +826,146 @@ mod tests {
             0,
             Some(History::from([(ID.into(), outbox::turns(&receipt))])),
         );
+    }
+    fn empty_fixture(name: &str) -> (PathBuf, Desk) {
+        let root = env::temp_dir().join(format!(
+            "CodexKeep-empty-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        for f in ["a", "b"] {
+            fs::create_dir_all(root.join(f)).unwrap();
+        }
+        assert!(Desk::load_or_create(&root, None, || Err("offline")).is_err());
+        let (profiles, d) =
+            Desk::load_or_create(&root, None, || Ok(("user".into(), "workspace".into()))).unwrap();
+        assert!(profiles[0].ids.is_empty());
+        assert_eq!(d.visible_count(), 0);
+        (root, d)
+    }
+    #[test]
+    fn import_after_first_open_only_replaces_pristine_workspace() {
+        let (root, d) = empty_fixture("import");
+        let initial = d.data.clone();
+        drop(d);
+        let config = json!([profile(&root.join("a"), "A"), profile(&root.join("b"), "B")]);
+        assert!(Desk::load(&root, Some(json!([]))).is_err());
+        let (_, d) = Desk::load(&root, None).unwrap();
+        assert_eq!(d.data, initial);
+        drop(d);
+        let (_, mut d) = Desk::load(&root, Some(config.clone())).unwrap();
+        assert_eq!(d.visible_count(), 2);
+        d.observe(0, Some(recent()));
+        d.draft(0, "private".into());
+        d.discard(0).unwrap();
+        d.discard(0).unwrap();
+        assert_eq!(d.visible_count(), 0);
+        let saved = d.data.clone();
+        drop(d);
+        assert!(Desk::load(&root, Some(config)).is_err());
+        let (_, d) = Desk::load(&root, None).unwrap();
+        assert_eq!(d.data, saved);
+        cleanup(root, d);
+    }
+    #[test]
+    fn first_open_pins_owner_and_keeps_metadata_separate() {
+        let (root, mut d) = empty_fixture("first");
+        assert!(d.add_thread(0, ID, "title", "path").is_err());
+        d.observe(0, Some(History::new()));
+        assert!(d.add_thread(0, "invalid", "title", "path").is_err());
+        d.add_thread(0, ID, "title", "path").unwrap();
+        assert!(d.fields(0, false).1.starts_with("Cargando historial"));
+        assert!(d.prepare(0, "early").is_err());
+        d.observe(0, Some(recent()));
+        assert_eq!(d.fields(0, false).1, "Enter para enviar");
+        d.set_detail(0, Detail::Alias, "alias").unwrap();
+        assert!(d
+            .add_thread(0, &ID.to_uppercase(), "other", "other")
+            .is_err());
+        drop(d);
+        let (profiles, mut d) = Desk::load_or_create(&root, None, || panic!()).unwrap();
+        assert_eq!(profiles[0].owner, Some(("user".into(), "workspace".into())));
+        assert_eq!(d.metadata(0), None);
+        d.observe(0, Some(recent()));
+        assert_eq!(d.metadata(0), Some(("title", "path")));
+        assert_eq!(d.detail(0, Detail::Alias), Some("alias"));
+        cleanup(root, d);
+    }
+    #[test]
+    fn insertion_reindexes_hidden_routes_without_mixing_owners() {
+        let (root, mut d, req) = queued_fixture("insert");
+        d.discard(1).unwrap();
+        let other = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        d.add_thread(0, other, "other", "dir").unwrap();
+        assert_eq!(d.hidden, [(2, 1)]);
+        assert_eq!(d.metadata(2), None);
+        d.add_thread(1, ID, "restored", "b").unwrap();
+        assert_eq!(d.order, [0, 1, 2]);
+        assert!(!d.can_undo());
+        assert_eq!(d.metadata(2), Some(("restored", "b")));
+        assert_eq!(d.fields(2, false).0, "neighbor");
+        assert!(d.prepare(2, "neighbor").is_err());
+        assert_eq!(d.pending_text(0), Some("first"));
+        delivered(&mut d, &req);
+        assert!(d.queued(0));
+        let saved = d.data.clone();
+        fs::write(root.join("workspace.dpapi"), b"corrupt").unwrap();
+        assert!(d.add_thread(1, other, "rollback", "dir").is_err());
+        assert_eq!(d.data, saved);
+        assert_eq!(d.routes.len(), 3);
+        cleanup(root, d);
+    }
+    #[test]
+    fn oldest_removal_loses_only_undo_entry_and_keeps_draft() {
+        let (root, mut d) = empty_fixture("evict");
+        d.observe(0, Some(History::new()));
+        d.add_thread(0, ID, "original", "dir").unwrap();
+        d.draft(0, "saved".into());
+        d.discard(0).unwrap();
+        for i in 0..20 {
+            d.add_thread(
+                0,
+                &format!("bbbbbbbb-bbbb-bbbb-bbbb-{i:012x}"),
+                "other",
+                "dir",
+            )
+            .unwrap();
+            d.discard(0).unwrap();
+        }
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        assert_eq!(d.hidden.len(), 20);
+        assert_eq!(d.visible_count(), 0);
+        assert!(d.routes.iter().all(|(_, id)| id != ID));
+        d.observe(0, Some(History::new()));
+        d.add_thread(0, ID, "updated", "dir").unwrap();
+        assert_eq!(d.fields(d.slot_at(0).unwrap(), false).0, "saved");
+        for i in 0..5 {
+            d.add_thread(
+                0,
+                &format!("cccccccc-cccc-cccc-cccc-{i:012x}"),
+                "new",
+                "dir",
+            )
+            .unwrap();
+        }
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        d.observe(0, Some(History::new()));
+        assert_eq!(d.routes.len(), 26);
+        assert_eq!(d.visible_count(), 6);
+        assert!(!d.can_undo());
+        assert!(d.undo().is_err());
+        assert!(d
+            .add_thread(0, "dddddddd-dddd-dddd-dddd-dddddddddddd", "full", "dir")
+            .is_err());
+        d.discard(5).unwrap();
+        d.undo().unwrap();
+        assert_eq!(d.fields(d.slot_at(0).unwrap(), false).0, "saved");
+        cleanup(root, d);
     }
     #[test]
     fn interrupted_snapshot_does_not_release_queue() {

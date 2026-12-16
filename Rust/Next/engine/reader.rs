@@ -144,8 +144,8 @@ impl Reader {
             if v["id"].as_u64() != Some(self.id) {
                 continue;
             }
-            if v.get("error").is_some() {
-                return Err(method_error(method));
+            if let Some(error) = v.get("error") {
+                return response_error(method, error);
             }
             return v
                 .get_mut("result")
@@ -165,6 +165,18 @@ impl Reader {
             required(&a["userId"])?,
             required(&a["workspaceRouting"]["chatgptAccountId"])?,
         ))
+    }
+    pub(crate) fn catalog_read(&mut self, method: &str, params: Value) -> Result<Value> {
+        match method {
+            "thread/list" | "thread/read" => self.call(method, params),
+            // Older servers can reject this optional method. Keep title results,
+            // but never mask a transport failure or missing identity.
+            "project/list" => match self.call(method, params) {
+                Err("catálogo de proyectos no disponible") => Ok(json!({"data": []})),
+                result => result,
+            },
+            _ => Err("consulta no permitida"),
+        }
     }
     pub fn same_thread(&mut self, id: &str) -> bool {
         self.call("thread/read", json!({"threadId":id,"includeTurns":false}))
@@ -200,8 +212,31 @@ impl Reader {
         history(&v)
     }
 }
+fn response_error(method: &str, error: &Value) -> Result<Value> {
+    if method == "thread/turns/list"
+        && error["message"]
+            .as_str()
+            .is_some_and(|m| m.to_ascii_lowercase().contains("before first user message"))
+    {
+        return Ok(json!({"data": [], "nextCursor": null}));
+    }
+    Err(method_error(method))
+}
+
+#[test]
+fn only_unstarted_turn_lists_may_be_empty_on_error() {
+    let error = json!({"message":"Cannot list turns before first user message"});
+    assert_eq!(
+        response_error("thread/turns/list", &error).unwrap()["data"],
+        json!([])
+    );
+    assert!(response_error("thread/read", &error).is_err());
+    assert!(response_error("thread/turns/list", &json!({"message":"offline"})).is_err());
+}
+
 fn method_error(m: &str) -> &'static str {
     match m {
+        "project/list" => "catálogo de proyectos no disponible",
         "initialize" => "inicialización",
         "account/read" => "sesión sin identificar",
         "account/rateLimits/read" => "cuota no disponible",

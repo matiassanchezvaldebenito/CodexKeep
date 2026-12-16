@@ -108,6 +108,7 @@ struct Ui {
     notice: String,
     quota: String,
     undo: bool,
+    can_start: bool,
     zoom: Option<String>,
     edit: [H; 6],
     fonts: [H; 4],
@@ -130,6 +131,7 @@ impl Ui {
         self.notice = unescape(meta.next().unwrap_or(""));
         self.undo = meta.next() == Some("1");
         self.quota = unescape(meta.next().unwrap_or(""));
+        self.can_start = meta.next() == Some("1");
         let mut next = Vec::<Card>::new();
         for line in lines {
             let Some((role, body)) = line.split_once('\t') else {
@@ -354,6 +356,10 @@ unsafe fn fill(d: H, r: Rect, c: u32, radius: i32) {
     }
     DeleteObject(b);
 }
+fn first_chat_button(width: i32, height: i32) -> Rect {
+    let (x, y) = (width / 2, height / 2 + 24);
+    Rect(x - 82, y, x + 82, y + 34)
+}
 impl Ui {
     unsafe fn draw(&mut self, d: H, r: Rect, dirty: Rect) {
         SelectObject(d, GetStockObject(8));
@@ -381,6 +387,18 @@ impl Ui {
             if self.cards.len() < 6 { BLUE } else { DIM },
             0,
         );
+        if self.can_start && self.cards.is_empty() {
+            let button = first_chat_button(r.2, r.3);
+            fill(d, button, 0x293a5f, 10);
+            for (label, y, font, color) in [
+                ("¿Qué quieres retomar?", button.1 - 38, 1, TXT),
+                ("Añadir el primer chat", button.1 + 6, 0, BLUE),
+            ] {
+                SelectObject(d, self.fonts[font]);
+                SetTextColor(d, rgb(color));
+                DrawTextW(d, wide(label).as_ptr(), -1, &mut Rect(0, y, r.2, y + 22), 0x825);
+            }
+        }
         if self.undo {
             text(268, 13, 75, "Deshacer", BLUE, 0);
         }
@@ -633,6 +651,15 @@ unsafe fn click(h: H, m: u32, x: i32, y: i32) {
             emit("undo", 0, "");
         } else if x > dip(r.2) - 46 {
             emit("diag", 0, "");
+        }
+        return;
+    }
+    if m == 0x201 && ui(|u| u.can_start && u.cards.is_empty()) {
+        let mut client = Rect::default();
+        GetClientRect(h, &mut client);
+        let Rect(l, t, r, b) = first_chat_button(dip(client.2), dip(client.3));
+        if (l..r).contains(&x) && (t..b).contains(&y) {
+            emit("add", 0, "");
         }
         return;
     }

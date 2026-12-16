@@ -17,12 +17,27 @@ pub struct Profile {
     pub ids: Vec<String>,
     pub owner: Option<Owner>,
 }
+pub const MAX_VISIBLE: usize = 6;
+pub const MAX_HIDDEN: usize = 20;
 pub fn validate(profiles: &[Profile]) -> Result<()> {
+    validate_routes(profiles, false)
+}
+// Only the encrypted Desk may have empty profiles and hidden routes.
+// Desk validates the visible/removed split against its ordered undo stack.
+pub fn validate_desk(profiles: &[Profile]) -> Result<()> {
+    validate_routes(profiles, true)
+}
+fn validate_routes(profiles: &[Profile], desk: bool) -> Result<()> {
+    if !(1..=MAX_VISIBLE).contains(&profiles.len()) {
+        return Err("cantidad de perfiles");
+    }
     let mut homes = HashSet::new();
     let mut owners = HashSet::new();
     let mut n = 0;
     for p in profiles {
-        if profiles.len() > 1 && (p.owner.is_none() || p.home.is_none()) {
+        if (desk && p.owner.is_none())
+            || (profiles.len() > 1 && (p.owner.is_none() || p.home.is_none()))
+        {
             return Err("perfiles sin identificar");
         }
         if let Some(h) = &p.home {
@@ -44,7 +59,7 @@ pub fn validate(profiles: &[Profile]) -> Result<()> {
             }
         }
         let mut ids = HashSet::new();
-        if p.ids.is_empty() {
+        if !desk && p.ids.is_empty() {
             return Err("perfil sin hilos");
         }
         for id in &p.ids {
@@ -63,7 +78,12 @@ pub fn validate(profiles: &[Profile]) -> Result<()> {
             n += 1;
         }
     }
-    if !(1..=6).contains(&n) {
+    let max = if desk {
+        MAX_VISIBLE + MAX_HIDDEN
+    } else {
+        MAX_VISIBLE
+    };
+    if n > max {
         return Err("cantidad de cuadros");
     }
     Ok(())
@@ -74,6 +94,12 @@ pub fn profiles(path: &Path) -> Result<Vec<Profile>> {
     parse_profiles(&data)
 }
 pub fn parse_profiles(data: &Value) -> Result<Vec<Profile>> {
+    parse(data, false)
+}
+pub fn desk_profiles(data: &Value) -> Result<Vec<Profile>> {
+    parse(data, true)
+}
+fn parse(data: &Value, desk: bool) -> Result<Vec<Profile>> {
     let mut out = Vec::new();
     for item in data.as_array().ok_or("lista de perfiles")? {
         let string = |k: &str| {
@@ -92,7 +118,7 @@ pub fn parse_profiles(data: &Value) -> Result<Vec<Profile>> {
             ids: serde_json::from_value(item["threads"].clone()).map_err(|_| "hilos")?,
         });
     }
-    validate(&out)?;
+    validate_routes(&out, desk)?;
     Ok(out)
 }
 pub trait Source {
@@ -247,6 +273,25 @@ mod tests {
         a.home = Some(std::env::current_dir().unwrap());
         b.home = a.home.clone();
         assert!(validate(&[a, b]).is_err());
+    }
+    #[test]
+    fn encrypted_desk_limits_do_not_relax_import_or_watch() {
+        let (mut p, _) = fixture("first");
+        p.ids.clear();
+        assert!(validate_desk(std::slice::from_ref(&p)).is_ok());
+        assert!(validate(std::slice::from_ref(&p)).is_err());
+        assert!(validate_desk(&[]).is_err());
+        let config = json!([{"userId":"A","chatgptAccountId":"B","threads":[]}]);
+        assert!(desk_profiles(&config).is_ok());
+        assert!(parse_profiles(&config).is_err());
+        for i in 0..27 {
+            p.ids.push(format!("aaaaaaaa-aaaa-aaaa-aaaa-{i:012x}"));
+            assert_eq!(validate(std::slice::from_ref(&p)).is_ok(), i < 6);
+            assert_eq!(validate_desk(std::slice::from_ref(&p)).is_ok(), i < 26);
+        }
+        p.ids.clear();
+        p.owner = None;
+        assert!(validate_desk(&[p]).is_err());
     }
     #[test]
     fn duplicate_in_one_profile() {

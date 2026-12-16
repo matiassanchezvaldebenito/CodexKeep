@@ -12,6 +12,12 @@ El [control de identidad](../Rust/Next/engine/sync.rs) verifica el usuario y el 
 
 La [cuota disponible](../Rust/Next/engine/limits.rs) pertenece a la cuenta. Con una cuenta se muestra en el encabezado. Con varias se repite en cada cuadro de la cuenta correspondiente. Dos cuadros del mismo perfil comparten ese límite.
 
+## Selección de conversaciones
+
+El [selector Win32](../Rust/Next/engine/picker.rs) consulta el [catálogo de Codex](../Rust/Next/engine/catalog.rs) desde el trabajador de la cuenta elegida. Cada consulta lleva un número de solicitud para descartar respuestas de ventanas anteriores. El selector invalida los resultados al editar el texto o cambiar de perfil. Al elegir un hilo se vuelve a leer su identificador y se comprueba la identidad antes y después de la consulta.
+
+El cambio de cuadros se guarda antes de actualizar los lectores. Se conserva la asociación por cuenta e hilo al incorporar conversaciones a un perfil anterior en la lista. Los resultados de una lectura con la lista antigua de hilos se descartan. La aplicación conserva hasta 20 retiros para deshacer. Si un retiro sale de esa lista, su borrador y su nota siguen disponibles al volver a seleccionar el hilo.
+
 ## Orden y destino de los mensajes
 
 El orden visible se guarda como una permutación de los cuadros importados. Las acciones del usuario se traducen de la posición visible al cuadro de origen. Las respuestas de Codex se asocian por perfil e hilo, incluso si el usuario movió el cuadro mientras esperaba una respuesta.
