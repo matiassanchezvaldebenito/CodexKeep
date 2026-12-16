@@ -1,0 +1,26 @@
+# Arquitectura de CodexKeep
+
+CodexKeep mantiene de una a seis conversaciones de Codex en una ventana de Windows. El ejecutable nativo usa Rust, Win32 y GDI. La [referencia WPF](../CodexMatrix-1.2/README.md) y el [host híbrido](../Rust/Next/Host/Program.cs) se conservan para comparar comportamiento durante la migración. El ejecutable nativo se compila con Cargo y funciona sin .NET.
+
+## Del cuadro a la conversación
+
+La [ventana](../Rust/Next/native.rs) captura acciones de teclado y ratón y dibuja el [historial](../Rust/Next/history.rs). El [bucle de eventos](../Rust/Next/engine/watch.rs) recibe las acciones y las actualizaciones de cada perfil. Las consultas a Codex ocurren fuera del hilo de interfaz.
+
+Cada perfil tiene un trabajador que se comunica con un proceso de Codex App Server por entrada y salida estándar. El [cliente del protocolo](../Rust/Next/engine/reader.rs) identifica cada solicitud y espera la respuesta correspondiente. El protocolo es experimental. La ventana oficial de Codex y CodexKeep pueden actualizarse en momentos distintos.
+
+El [control de identidad](../Rust/Next/engine/sync.rs) verifica el usuario y el espacio de trabajo antes y después de consultar los hilos. Cada actualización contiene hasta cuatro turnos recientes por cuadro. Una desconexión conserva el historial visible y espacia los reintentos de lectura. Un cambio de identidad oculta los mensajes y la cuota del perfil afectado.
+
+La [cuota disponible](../Rust/Next/engine/limits.rs) pertenece a la cuenta. Con una cuenta se muestra en el encabezado. Con varias se repite en cada cuadro de la cuenta correspondiente. Dos cuadros del mismo perfil comparten ese límite.
+
+## Del borrador a la confirmación
+
+1. El [estado de la ventana](../Rust/Next/engine/desk.rs) asocia cada cuadro con el usuario, el espacio de trabajo y el hilo. Antes de enviar, comprueba el borrador y guarda un pendiente cifrado con un identificador nuevo y la referencia al turno anterior.
+2. El [módulo de envío](../Rust/Next/engine/outbox.rs) verifica otra vez la identidad y el hilo y solicita una entrada en la cola de Codex. La aceptación de la cola solo confirma la recepción de la solicitud.
+3. Las lecturas posteriores buscan el identificador del mensaje. Si Codex lo omite, la conciliación por texto exige una solicitud aceptada, una referencia anterior todavía visible y una única coincidencia exacta posterior sin identificador.
+4. Si el turno coincide, es el más reciente y terminó correctamente, puede salir la instrucción adicional guardada en el cuadro. Si se interrumpe la conexión, se reinicia la aplicación o el resultado es incierto, la instrucción adicional vuelve al borrador para revisión.
+
+El [almacenamiento](../Rust/Next/engine/vault.rs) cifra el estado con DPAPI para el usuario de Windows. Un bloqueo exclusivo protege el archivo de trabajo. Cada actualización escribe un archivo temporal cifrado, lo sincroniza y sustituye el anterior. Si falla el guardado previo al envío, la solicitud queda bloqueada.
+
+## Cómo comprobarlo
+
+Consulta las [instrucciones del motor](../Rust/Next/engine/README.md) para compilar, ejecutar pruebas locales y distinguir los modos de lectura de los envíos reales. El [observador de estabilidad](../Rust/Next/engine/soak.rs) mide la continuidad de seis hilos en reposo. Los envíos y la convivencia de varias cuentas reales requieren validaciones separadas. Los [límites de seguridad](../SECURITY.md) detallan qué datos permanecen fuera del archivo cifrado.

@@ -1,0 +1,322 @@
+<Window x:Class="CodexMatrix.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:CodexMatrix"
+        Title="Codex Matrix" Width="1100" Height="770" MinWidth="520" MinHeight="420"
+        Background="#171B24" Foreground="#EDF2FB" FontFamily="Segoe UI" FontSize="14"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
+        PreviewKeyDown="WindowKeyDown" SourceInitialized="ApplyDarkTitle">
+  <Window.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="MatrixStyles.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+      <BooleanToVisibilityConverter x:Key="Visible"/>
+      <DataTemplate x:Key="Answer">
+        <local:MarkdownView SourceText="{Binding Text, Mode=OneWay}" PreviewMouseWheel="ForwardScroll"/>
+      </DataTemplate>
+      <DataTemplate x:Key="Prompt">
+          <Border HorizontalAlignment="Right" Margin="24,0,0,0" CornerRadius="9" Background="#2A3345" Padding="9,5">
+            <TextBox IsReadOnly="True" Text="{Binding Text, Mode=OneWay}" Background="Transparent"
+                   BorderThickness="0" Foreground="{StaticResource Ink}" TextWrapping="Wrap"
+                   IsTabStop="False" SelectionBrush="#5883CF" Padding="0" Cursor="IBeam"
+                   PreviewMouseWheel="ForwardScroll"/>
+          </Border>
+      </DataTemplate>
+      <DataTemplate x:Key="Message">
+        <local:MessageSlot x:Name="MessageBody" Margin="0,4" BodyTemplate="{StaticResource Answer}"/>
+        <DataTemplate.Triggers>
+          <DataTrigger Binding="{Binding Role}" Value="user">
+            <Setter TargetName="MessageBody" Property="BodyTemplate" Value="{StaticResource Prompt}"/>
+          </DataTrigger>
+        </DataTemplate.Triggers>
+      </DataTemplate>
+      <DataTemplate x:Key="Chat">
+        <Border x:Name="Card" CornerRadius="10" Background="{StaticResource Surface}"
+                BorderBrush="{StaticResource Line}" BorderThickness="1" Margin="5"
+                AllowDrop="True" PreviewDragOver="DragOverCard" PreviewDrop="DropOnCard"
+                PreviewMouseDown="ReadCard" GotKeyboardFocus="ReadCard">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="*"/>
+              <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="11,6,7,5"
+                    Background="Transparent" CornerRadius="9,9,0,0"
+                    PreviewMouseLeftButtonDown="RememberDrag" PreviewMouseMove="StartDrag">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                  <DockPanel>
+                    <TextBlock Text="⚠" Foreground="#FFD198" Margin="0,0,6,0"
+                               ToolTip="Hay otro chat en esta carpeta" Visibility="{Binding Conflict, Converter={StaticResource Visible}}"/>
+                    <Ellipse x:Name="Dot" Width="7" Height="7" Fill="#8B9AB3" Margin="0,1,6,0"
+                             ToolTip="{Binding Status}" Visibility="Collapsed"/>
+                    <TextBlock x:Name="TitleLabel" Text="{Binding Title}" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" Cursor="SizeAll" MouseDown="TitleDown">
+                      <TextBlock.ToolTip>
+                        <StackPanel>
+                          <TextBlock Text="{Binding Title}" FontWeight="SemiBold"/>
+                          <TextBlock Text="{Binding Status}"/>
+                          <TextBlock Text="{Binding ModelLabel}"/>
+                          <TextBlock Text="Arrastra para ordenar · Doble clic para editar"/>
+                        </StackPanel>
+                      </TextBlock.ToolTip>
+                    </TextBlock>
+                    <TextBox x:Name="NameEdit" Style="{StaticResource Field}" Padding="3,0" Visibility="Collapsed"
+                             MaxLength="140" KeyDown="RenameKey" LostKeyboardFocus="RenameDone"
+                             AutomationProperties.Name="Título en Matrix"/>
+                  </DockPanel>
+                  <Button Style="{StaticResource Quiet}" Click="ReposClick" HorizontalContentAlignment="Left"
+                          HorizontalAlignment="Left" Padding="0,1" MinHeight="19"
+                          ToolTip="{Binding Cwd}" AutomationProperties.Name="Asociar repositorios">
+                    <DockPanel>
+                      <Path Stroke="{StaticResource Subtle}" StrokeThickness="1.2" Margin="0,3,5,0" Width="13" Height="14"
+                            Data="M3,1 L3,10 M3,9 C3,5 10,9 10,4 M1.5,11.5 A1.5,1.5 0 1 0 4.5,11.5 A1.5,1.5 0 1 0 1.5,11.5 M8.5,2.5 A1.5,1.5 0 1 0 11.5,2.5 A1.5,1.5 0 1 0 8.5,2.5"/>
+                      <TextBlock x:Name="Branch" Text="{Binding GitLabel}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                 ToolTip="{Binding GitLabel}"/>
+                    </DockPanel>
+                  </Button>
+                  <TextBlock x:Name="NotePreview" Text="{Binding Note}" ToolTip="{Binding Note}"
+                             FontSize="12" Foreground="#FFD198" Margin="0,2,0,0" MaxHeight="18"
+                             TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                  <Button x:Name="NoteButton" Style="{StaticResource Icon}" Content="&#xE70B;" Foreground="#FFD198" Click="NoteClick" ToolTip="{Binding Note}" AutomationProperties.Name="Nota privada"/>
+                  <Button Style="{StaticResource Icon}" Content="&#xE712;" Click="CardMenu" ToolTip="Más opciones" AutomationProperties.Name="Más opciones"/>
+                  <Button x:Name="Expand" Style="{StaticResource Icon}" Content="&#xE740;" Click="ExpandClick" ToolTip="Ampliar o volver a la matriz" AutomationProperties.Name="Ampliar o restaurar"/>
+                  <Button Style="{StaticResource Icon}" Content="&#xE711;" Click="DiscardClick" ToolTip="Descartar de la matriz" AutomationProperties.Name="Descartar de la matriz"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+            <ScrollViewer Grid.Row="1" x:Name="History" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" ScrollChanged="HistoryChanged"
+                          Loaded="HistoryLoaded" VerticalContentAlignment="Bottom" Padding="11,5" PreviewMouseWheel="ForwardScroll">
+              <StackPanel VerticalAlignment="Bottom">
+                <Button Style="{StaticResource Quiet}" Content="Ver mensajes anteriores" HorizontalAlignment="Center"
+                        Click="EarlierClick" Visibility="{Binding HasMore, Converter={StaticResource Visible}}"/>
+                <ItemsControl ItemsSource="{Binding Messages}" ItemTemplate="{StaticResource Message}"/>
+                <Border Background="#2A3345" Padding="9,5" CornerRadius="9" Margin="24,4,0,4"
+                        HorizontalAlignment="Right" Visibility="{Binding Busy, Converter={StaticResource Visible}}">
+                  <TextBlock x:Name="Outgoing" Text="{Binding PendingText}" TextWrapping="Wrap"/>
+                </Border>
+                <TextBlock Text="{Binding Streaming}" TextWrapping="Wrap">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Style.Triggers>
+                        <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
+              </StackPanel>
+            </ScrollViewer>
+            <Button Grid.Row="1" x:Name="Latest" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,15,5"
+                    Style="{StaticResource Action}" Content="↓ Último" Click="LatestClick" Visibility="Collapsed"/>
+            <Border Grid.Row="1" x:Name="NotePanel" Background="#1C2230" Padding="10,5" Visibility="Collapsed">
+              <DockPanel>
+                <DockPanel DockPanel.Dock="Top">
+                  <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Listo" Click="NoteClick"/>
+                  <TextBlock VerticalAlignment="Center" Foreground="#FFD198" FontSize="12" Text="Nota privada · Solo en Matrix"/>
+                </DockPanel>
+                <TextBox x:Name="NoteEditor" Style="{StaticResource Field}" AcceptsReturn="True" TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto" Text="{Binding Note, UpdateSourceTrigger=PropertyChanged}"
+                         Tag="¿Qué falta por hacer?" AutomationProperties.Name="Nota privada"/>
+              </DockPanel>
+            </Border>
+            <StackPanel Grid.Row="2">
+              <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Click="OpenDesktop" Content="Ver en Codex"
+                        Visibility="{Binding NeedsReview, Converter={StaticResource Visible}}"/>
+                <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Click="CancelQueue" Content="En cola · Recuperar"
+                        ToolTip="Cancelar el envío en cola y recuperar el borrador" Visibility="{Binding HasNext, Converter={StaticResource Visible}}"/>
+                <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Click="ResolveClick" Content="Revisar envío"
+                        Visibility="{Binding Uncertain, Converter={StaticResource Visible}}"/>
+                <TextBlock x:Name="State" Text="{Binding Status}" FontSize="12" Foreground="{StaticResource Subtle}"
+                           Margin="11,0,11,5" TextTrimming="CharacterEllipsis" ToolTip="{Binding Status}"/>
+              </DockPanel>
+              <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="32">
+                <ItemsControl ItemsSource="{Binding Files}">
+                  <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Button Style="{StaticResource Quiet}" Click="RemoveFile" Loaded="FileLoaded" ToolTip="{Binding}"
+                              Margin="5,0" MaxWidth="270" AutomationProperties.Name="Quitar adjunto"/>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+              <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="6,5,9,5">
+                <DockPanel>
+                  <Button Style="{StaticResource Icon}" Click="AttachClick" Content="&#xE723;" ToolTip="Adjuntar archivos"
+                          AutomationProperties.Name="Adjuntar archivos" VerticalAlignment="Bottom" Margin="0,0,1,2"/>
+                  <Button x:Name="Send" DockPanel.Dock="Right" Style="{StaticResource Action}" Tag="{Binding}"
+                          AutomationProperties.AutomationId="SendChat" AutomationProperties.Name="Enviar mensaje"
+                          Content="&#xE74A;" FontFamily="Segoe MDL2 Assets" FontSize="15" Padding="8,6"
+                          VerticalAlignment="Bottom" Click="SendClick" ToolTip="Enviar (Enter) · Salto de línea (Mayús + Enter)"/>
+                  <Button x:Name="Stop" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="&#xE71A;"
+                          FontFamily="Segoe MDL2 Assets" Padding="8,6" VerticalAlignment="Bottom" Click="StopClick"
+                          Margin="0,0,4,0" Background="#673C44" Foreground="#FFD3D8" Visibility="Collapsed" ToolTip="Detener" AutomationProperties.Name="Detener respuesta"/>
+                  <TextBox x:Name="Composer" Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}"
+                           Style="{StaticResource Field}" Tag="Mensaje directo sin terminal…" Background="Transparent"
+                           AutomationProperties.AutomationId="Composer" AutomationProperties.Name="{Binding Title}"
+                           BorderThickness="0" TextWrapping="Wrap" AcceptsReturn="True" MaxLines="3" MinHeight="32"
+                           Padding="4,6" VerticalScrollBarVisibility="Auto" Margin="0,0,5,0"
+                           PreviewKeyDown="ComposerKey" DataObject.Pasting="Paste"/>
+                </DockPanel>
+              </Border>
+            </StackPanel>
+          </Grid>
+        </Border>
+        <DataTemplate.Triggers>
+          <DataTrigger Binding="{Binding DesktopOnly}" Value="True">
+            <Setter TargetName="Composer" Property="Tag" Value="Escribir en este chat…"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Note.Length, FallbackValue=0}" Value="0">
+            <Setter TargetName="NoteButton" Property="Visibility" Value="Collapsed"/>
+            <Setter TargetName="NotePreview" Property="Visibility" Value="Collapsed"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding PendingText}" Value="">
+            <Setter TargetName="Outgoing" Property="Text" Value="Archivos adjuntos"/>
+          </DataTrigger>
+          <Trigger SourceName="Card" Property="IsKeyboardFocusWithin" Value="True">
+            <Setter TargetName="Card" Property="BorderBrush" Value="#729DE9"/>
+          </Trigger>
+          <DataTrigger Binding="{Binding Status}" Value="">
+            <Setter TargetName="State" Property="Visibility" Value="Collapsed"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Status}" Value="En espera">
+            <Setter TargetName="State" Property="Visibility" Value="Collapsed"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Unread}" Value="True">
+            <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="Dot" Property="Fill" Value="#7DB3FF"/>
+            <Setter TargetName="State" Property="Foreground" Value="#AEC8FF"/>
+            <Setter TargetName="State" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="State" Property="Text" Value="Respuesta nueva"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Busy}" Value="True">
+            <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="Dot" Property="Fill" Value="#72D8AC"/>
+            <Setter TargetName="Send" Property="Content" Value="Encolar"/>
+            <Setter TargetName="Send" Property="FontFamily" Value="Segoe UI"/>
+            <Setter TargetName="Send" Property="FontSize" Value="12"/>
+            <Setter TargetName="Send" Property="ToolTip" Value="Poner en cola (Enter)"/>
+            <Setter TargetName="Send" Property="AutomationProperties.Name" Value="Poner en cola"/>
+            <Setter TargetName="Stop" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="State" Property="Foreground" Value="#82DFC1"/>
+            <Setter TargetName="State" Property="Text" Value="{Binding Status}"/>
+            <Setter TargetName="State" Property="Visibility" Value="Visible"/>
+          </DataTrigger>
+          <MultiDataTrigger>
+            <MultiDataTrigger.Conditions>
+              <Condition Binding="{Binding Busy}" Value="True"/>
+              <Condition Binding="{Binding Draft.Length}" Value="0"/>
+              <Condition Binding="{Binding Files.Count}" Value="0"/>
+            </MultiDataTrigger.Conditions>
+            <Setter TargetName="Send" Property="Visibility" Value="Collapsed"/>
+          </MultiDataTrigger>
+          <DataTrigger Binding="{Binding HasNext}" Value="True">
+            <Setter TargetName="Send" Property="Visibility" Value="Collapsed"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Running}" Value="True">
+            <Setter TargetName="State" Property="Foreground" Value="#82DFC1"/>
+            <Setter TargetName="Stop" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="Dot" Property="Fill" Value="#72D8AC"/>
+            <Setter TargetName="State" Property="Text" Value="{Binding Status}"/>
+            <Setter TargetName="State" Property="Visibility" Value="Visible"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding Uncertain}" Value="True">
+            <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="Dot" Property="Fill" Value="#FFD198"/>
+            <Setter TargetName="Send" Property="IsEnabled" Value="False"/>
+            <Setter TargetName="State" Property="Foreground" Value="#FFD198"/>
+            <Setter TargetName="State" Property="Text" Value="{Binding Status}"/>
+            <Setter TargetName="State" Property="Visibility" Value="Visible"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding NeedsReview}" Value="True">
+            <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="Dot" Property="Fill" Value="#FFD198"/>
+            <Setter TargetName="State" Property="Foreground" Value="#FFD198"/>
+          </DataTrigger>
+          <DataTrigger Binding="{Binding HasError}" Value="True">
+            <Setter TargetName="State" Property="Text" Value="{Binding Status}"/>
+            <Setter TargetName="State" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="Dot" Property="Fill" Value="#FFA7AB"/>
+            <Setter TargetName="State" Property="Foreground" Value="#FFA7AB"/>
+          </DataTrigger>
+        </DataTemplate.Triggers>
+      </DataTemplate>
+    </ResourceDictionary>
+  </Window.Resources>
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+    <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="16,12">
+      <DockPanel>
+        <TextBlock Text="Chats activos" FontWeight="SemiBold" VerticalAlignment="Center" FontSize="17" Margin="0,0,14,0"/>
+        <Button x:Name="AddChat" Style="{StaticResource Action}" Click="ShowPicker" Content="＋ Añadir chat" AutomationProperties.AutomationId="AddChat"/>
+        <Button x:Name="Back" Style="{StaticResource Quiet}" Margin="8,0,0,0" Click="Restore" Visibility="Collapsed" Content="Volver"/>
+        <Button DockPanel.Dock="Right" Style="{StaticResource Action}" Margin="5,0,0,0" Click="UndoClick"
+                Content="Deshacer" ToolTip="Recuperar el último chat descartado" Visibility="{Binding CanUndo, Converter={StaticResource Visible}}"/>
+        <TextBlock Margin="8,0,0,0" Text="{Binding Notice}" ToolTip="{Binding Notice}" Foreground="{StaticResource Subtle}"
+                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" HorizontalAlignment="Right" FontSize="12"/>
+      </DockPanel>
+    </Border>
+    <ScrollViewer x:Name="Viewport" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" SizeChanged="ViewportChanged">
+      <ItemsControl x:Name="Chats" ItemsSource="{Binding Cards}" ItemTemplate="{StaticResource Chat}" Margin="7">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate><local:MatrixPanel/></ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+      </ItemsControl>
+    </ScrollViewer>
+    <StackPanel Grid.Row="1" x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+      <TextBlock Text="¿Qué quieres retomar?" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,14"/>
+      <Button Style="{StaticResource Action}" Content="Añadir el primer chat" Click="ShowPicker" HorizontalAlignment="Center"/>
+    </StackPanel>
+    <Border Grid.RowSpan="2" x:Name="Overlay" Background="#A5090D14" Visibility="Collapsed" MouseLeftButtonDown="OverlayClick">
+      <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="1" MaxHeight="535"
+              MaxWidth="600" CornerRadius="14" Padding="18" Margin="22">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+            <Button DockPanel.Dock="Right" Style="{StaticResource Icon}" Content="&#xE711;" Click="HidePicker" AutomationProperties.Name="Cerrar selector"/>
+            <TextBlock Text="Añadir chat" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          </DockPanel>
+          <DockPanel DockPanel.Dock="Top">
+            <Button DockPanel.Dock="Right" Margin="6,0,0,0" Style="{StaticResource Action}" Click="ChooseProject" Content="Proyecto ▾"/>
+            <TextBox x:Name="Search" Style="{StaticResource Field}" Tag="Buscar por título o proyecto"
+                     TextChanged="SearchChanged" PreviewKeyDown="SearchKey" AutomationProperties.Name="Buscar por título o proyecto"/>
+          </DockPanel>
+          <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <Button DockPanel.Dock="Right" Style="{StaticResource Action}" x:Name="AddSelected" Click="ChooseChat" Content="Añadir"/>
+            <Button Style="{StaticResource Quiet}" Content="＋ Nuevo chat en carpeta…" HorizontalAlignment="Left" Click="NewChat"/>
+          </DockPanel>
+          <TextBlock x:Name="PickerState" DockPanel.Dock="Top" Margin="4,7,0,3" Foreground="{StaticResource Subtle}" FontSize="12" TextWrapping="Wrap"/>
+          <ListBox x:Name="Choices" Background="Transparent" BorderThickness="0" ItemContainerStyle="{StaticResource Choice}"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" MouseDoubleClick="DoubleChoose" PreviewKeyDown="SearchKey"
+                   SelectionChanged="ChoiceChanged">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel>
+                  <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding Branch}" Margin="7,0,0,0" Foreground="{StaticResource Blue}" FontSize="12"/>
+                    <TextBlock Text="{Binding Cwd}" ToolTip="{Binding Cwd}" Foreground="{StaticResource Subtle}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                  </DockPanel>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </Border>
+    </Border>
+  </Grid>
+</Window>

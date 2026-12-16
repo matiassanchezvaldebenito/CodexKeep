@@ -1,0 +1,59 @@
+# Validación de CodexKeep
+
+**Corte del 16 de diciembre de 2026.** El cliente nativo recuperó seis conversaciones después de interrumpir su conexión de ensayo. En pruebas de envío con una cuenta, cada instrucción produjo un solo turno. Aún falta comprobar la actualización visual en ambos clientes sin reabrir el hilo y completar ocho horas efectivas con el motor Rust.
+
+La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz principal por Rust y Win32, pero conserva el motor de la referencia. El cliente nativo también implementa el motor en Rust. Ambos clientes consultan un proceso externo de Codex.
+
+## Qué se comprobó
+
+| Variante | Escenario | Resultado observado | Alcance |
+| --- | --- | --- | --- |
+| Nativa | Pruebas locales con Cargo | 26 aprobadas | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
+| Nativa | Seis cuadros con una y dos cuentas simuladas | Dos controles Win32 aprobados sin cargar el runtime de .NET | La segunda cuenta es simulada. |
+| Nativa | Lectura y reconexión con Codex | Se recuperaron seis hilos con 34 mensajes en la corrida de referencia | Se interrumpió el proceso hijo del ensayo. La cantidad de mensajes depende del historial elegido. |
+| Nativa | Doble Enter y cola en una compilación instrumentada | Dos instrucciones, dos turnos completos. El cuadro vecino se mantuvo intacto y ambos borradores se recuperaron al reabrir. | Prueba de integración con una cuenta. El banco de envío no forma parte de la suite pública. |
+| Nativa | Estabilidad de solo lectura | 6,14 segundos efectivos con seis controles y sin cargar .NET | Se verificó el contador de la prueba corta. El objetivo de ocho horas sigue pendiente. |
+| Híbrida | Controles locales | 46 aprobados | Incluyen borradores por cuadro, deshacer, cola, adjuntos por ruta, historial, rama del repositorio y recuperación tras reinicio. |
+| Híbrida | Pausa nocturna durante la prueba visible | Tras 6 h 59 min efectivos hubo fallos de lectura y detección de controles. Se recuperaron los seis historiales y los seis controles. La prueba acumuló 24 alertas antes de reanudar el cómputo. | Las alertas cuentan muestras. La causa exacta de la pérdida de controles sigue abierta. |
+
+Los resultados pertenecen a las corridas indicadas. La recuperación del historial muestra que los datos volvieron a estar disponibles. Para acreditar sincronización visual hay que observar el mismo turno en las dos ventanas abiertas.
+
+## Reproducir las pruebas locales
+
+Usa Windows x64, PowerShell 7, Git, Rust estable con Cargo y destino MSVC x64, las herramientas de C++ de Visual Studio y el SDK de Windows. Abre cada bloque en la raíz de un clon Git. La primera compilación puede descargar dependencias. Estos bloques usan datos sintéticos y no envían mensajes a Codex.
+
+### Cliente nativo
+
+```powershell
+./Rust/Next/build-engine.ps1
+```
+
+El [script de compilación](../Rust/Next/build-engine.ps1) ejecuta las pruebas de Cargo, compila en modo Release y lanza `--check-one` y `--check`. Comprueba que Cargo indique cero fallos y que ambas verificaciones informen `ok panes=6` y `clr=false`.
+
+### Cliente híbrido
+
+Instala además el SDK de .NET 8 con escritorio de Windows. El primer comando prepara el motor 1.2 dentro del clon.
+
+```powershell
+dotnet publish CodexMatrix-1.2/CodexMatrix.csproj -c Release -o .tmp/matrix12-publish
+if ($LASTEXITCODE) { throw 'No se pudo preparar el motor 1.2' }
+Set-Location Rust/Next
+./build.ps1
+./verify.ps1
+```
+
+La [verificación](../Rust/Next/Host/Verify.cs) debe terminar con `FIN` y código de salida cero. Para explorar los seis cuadros de demostración, usa únicamente el modo `--offline` del híbrido.
+
+## Reproducir la integración de solo lectura
+
+Sigue las [instrucciones del motor](../Rust/Next/engine/README.md) desde una carpeta de ensayo separada. Usa seis hilos de prueba distintos e inactivos, cada uno con una respuesta terminada. Mantén el archivo de entrada fuera del repositorio. Cada modo recibe primero la ubicación absoluta del ejecutable de Codex y después la del archivo privado de ensayo.
+
+1. Ejecuta `--check-watch` para verificar la reconexión. El cliente detiene su propio proceso hijo de ensayo y comprueba que la siguiente lectura conserve el historial.
+2. Ejecuta `--check-soak` para comprobar el mecanismo durante seis segundos.
+3. Inicia `--soak` desde cero. Mantén la ventana visible y los hilos sin cambios. Comprueba que el [contador](../Rust/Next/engine/soak.rs) alcance al menos 28 800 000 ms activos, con `done=true`, `controls=6` y `clr=false`. Revisa también las pausas y errores intermedios.
+
+La prueba prolongada excluye suspensiones, intervalos excesivos, minimización y muestras sin seis controles e historiales válidos. Alcanzar el tiempo objetivo no implica que toda la ejecución haya transcurrido sin incidencias.
+
+## Criterios pendientes
+
+Antes de sustituir la referencia, falta verificar dos cuentas reales, comprobar los turnos en ambas ventanas en los dos sentidos y repetir el ensayo prolongado con el motor nativo. La gestión de cuadros, adjuntos, notas, cancelación y bandeja del híbrido todavía no tiene cobertura equivalente en el cliente nativo.

@@ -1,0 +1,17 @@
+[package]
+name = "native-pilot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "native-pilot"
+path = "main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+strip = true
+panic = "abort"

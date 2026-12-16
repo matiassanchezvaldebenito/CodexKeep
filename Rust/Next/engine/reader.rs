@@ -1,0 +1,198 @@
+//! App Server client. Only explicit user submissions may call enqueue.
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::windows::process::CommandExt,
+    path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{sync_channel, Receiver},
+    time::{Duration, Instant},
+};
+
+pub type Result<T> = std::result::Result<T, &'static str>;
+pub struct Reader {
+    child: Child,
+    stdin: ChildStdin,
+    events: Receiver<Value>,
+    id: u64,
+    pub recent: crate::outbox::History,
+}
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Reader {
+    pub fn open(exe: &Path) -> Result<Self> {
+        Self::profile(exe, None)
+    }
+    pub fn profile(exe: &Path, home: Option<&Path>) -> Result<Self> {
+        if !exe.is_absolute() || exe.file_name().and_then(|v| v.to_str()) != Some("codex.exe") {
+            return Err("ruta de Codex");
+        }
+        let mut cmd = Command::new(exe);
+        if let Some(home) = home {
+            if !home.is_absolute() || !home.is_dir() {
+                return Err("perfil no disponible");
+            }
+            cmd.env("CODEX_HOME", home);
+        }
+        let mut child = cmd
+            .args([
+                "app-server",
+                "--listen",
+                "stdio://",
+                "-c",
+                "thread_unload_delay_secs=0",
+            ])
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "inicio de Codex")?;
+        let stdout = child.stdout.take().ok_or("stdout")?;
+        let stdin = child.stdin.take().ok_or("stdin")?;
+        let (tx, events) = sync_channel(8);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    break;
+                };
+                if v.get("id").is_some() && tx.send(v).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut r = Self {
+            child,
+            stdin,
+            events,
+            id: 0,
+            recent: Default::default(),
+        };
+        r.call("initialize",json!({"clientInfo":{"name":"codex_matrix","title":"CodexKeep","version":"0.1.0"},"capabilities":{"experimentalApi":true}}))?;
+        r.write(json!({"method":"initialized"}))?;
+        Ok(r)
+    }
+    fn write(&mut self, v: Value) -> Result<()> {
+        writeln!(self.stdin, "{v}")
+            .and_then(|_| self.stdin.flush())
+            .map_err(|_| "escritura de protocolo")
+    }
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.id += 1;
+        self.write(json!({"id":self.id,"method":method,"params":params}))?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut v = self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| "sin respuesta de Codex")?;
+            if v.get("method").is_some() {
+                return Err("solicitud inesperada");
+            }
+            if v["id"].as_u64() != Some(self.id) {
+                continue;
+            }
+            if v.get("error").is_some() {
+                return Err(method_error(method));
+            }
+            return v
+                .get_mut("result")
+                .map(Value::take)
+                .ok_or("respuesta incompleta");
+        }
+    }
+    pub fn identity(&mut self) -> Result<(String, String)> {
+        let a = self.call("account/read", json!({"refreshToken":false}))?;
+        let required = |v: &Value| {
+            v.as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or("sesión sin identificar")
+        };
+        Ok((
+            required(&a["userId"])?,
+            required(&a["workspaceRouting"]["chatgptAccountId"])?,
+        ))
+    }
+    pub fn same_thread(&mut self, id: &str) -> bool {
+        self.call("thread/read", json!({"threadId":id,"includeTurns":false}))
+            .is_ok_and(|v| v["thread"]["id"] == id)
+    }
+    pub fn still_queued(&mut self, thread: &str, client: &str) -> bool {
+        self.call("thread/queue/list", json!({"threadId":thread}))
+            .is_ok_and(|v| {
+                v["data"]
+                    .as_array()
+                    .is_some_and(|q| q.iter().any(|i| i["clientUserMessageId"] == client))
+            })
+    }
+    pub fn enqueue(&mut self, params: Value) -> Result<Value> {
+        self.call("thread/queue/add", params)
+    }
+    pub fn disconnect_test(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+    pub fn limits(&mut self) -> Result<Value> {
+        self.call("account/rateLimits/read", json!({}))
+    }
+    pub fn history(&mut self, id: &str) -> Result<Vec<(bool, String)>> {
+        let v = self.call(
+            "thread/turns/list",
+            json!({"threadId":id,"limit":4,"itemsView":"full","sortDirection":"desc"}),
+        )?;
+        self.recent.insert(id.to_owned(), crate::outbox::turns(&v));
+        history(&v)
+    }
+}
+fn method_error(m: &str) -> &'static str {
+    match m {
+        "initialize" => "inicialización",
+        "account/read" => "sesión sin identificar",
+        "account/rateLimits/read" => "cuota no disponible",
+        _ => "lectura del hilo",
+    }
+}
+fn history(v: &Value) -> Result<Vec<(bool, String)>> {
+    let mut out = vec![];
+    for turn in v["data"].as_array().ok_or("faltan turnos")?.iter().rev() {
+        for item in turn["items"].as_array().ok_or("faltan mensajes")? {
+            match item["type"].as_str() {
+                Some("userMessage") => {
+                    let parts = item["content"]
+                        .as_array()
+                        .ok_or("contenido")?
+                        .iter()
+                        .filter_map(|p| match p["type"].as_str() {
+                            Some("text") => p["text"].as_str(),
+                            Some("image" | "localImage") => Some("[Imagen]"),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    out.push((true, parts.join("\n")))
+                }
+                Some("agentMessage") => {
+                    if let Some(t) = item["text"].as_str() {
+                        out.push((false, t.into()))
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+#[test]
+fn roles_and_order() {
+    let v = json!({"data":[{"items":[{"type":"agentMessage","text":"B"}]},{"items":[{"type":"functionCallOutput","text":"private"},{"type":"userMessage","content":[{"type":"text","text":"A"}]}]}]});
+    assert_eq!(
+        history(&v).unwrap(),
+        [(true, "A".into()), (false, "B".into())]
+    );
+    assert!(history(&json!({})).is_err());
+}

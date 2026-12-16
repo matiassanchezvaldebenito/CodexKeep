@@ -1,0 +1,206 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Security.Principal;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("Instalador de Codex Matrix")]
+[assembly: AssemblyProduct("Codex Matrix")]
+
+internal static class Setup
+{
+    const string Product = "Codex Matrix";
+    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexMatrix";
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Programs", "CodexMatrix");
+    static readonly string Link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Codex Matrix.lnk");
+    static readonly string Executable = Path.Combine(Root, "CodexMatrix.exe");
+    static readonly string Uninstaller = Path.Combine(Root, "Uninstall.exe");
+    static readonly Assembly Package = Assembly.GetExecutingAssembly();
+    static readonly string[] Files = { "CodexMatrix.exe", "CodexMatrix.dll", "CodexMatrix.deps.json", "CodexMatrix.runtimeconfig.json" };
+    static bool silent;
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        silent = args.Contains("/silent");
+        Application.EnableVisualStyles();
+        try
+        {
+            if (args.Contains("/test"))
+            {
+                VerifyPayload();
+                return 0;
+            }
+            bool uninstall = string.Equals(Package.Location, Uninstaller, StringComparison.OrdinalIgnoreCase);
+            if (!silent)
+            {
+                string question = uninstall
+                    ? "¿Desinstalar Codex Matrix? Se conservarán tus chats, preferencias y borradores."
+                    : "¿Instalar o actualizar Codex Matrix para tu usuario?\n\n" + Root;
+                if (MessageBox.Show(question, Product, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return 1;
+            }
+            string sid = WindowsIdentity.GetCurrent().User.Value;
+            using (var mutex = new Mutex(false, @"Local\CodexMatrix.Setup." + sid))
+            {
+                if (!mutex.WaitOne(0)) throw new InvalidOperationException("Ya hay una instalación en curso.");
+                try
+                {
+                    EventWaitHandle active;
+                    if (EventWaitHandle.TryOpenExisting(@"Local\CodexMatrix.Activate." + sid, out active))
+                    {
+                        active.Dispose();
+                        throw new InvalidOperationException("Cierra Matrix desde la bandeja de Windows e inténtalo de nuevo.");
+                    }
+                    if (uninstall) Remove();
+                    else Install();
+                }
+                finally { mutex.ReleaseMutex(); }
+            }
+            if (!silent && !uninstall)
+                Process.Start(new ProcessStartInfo(Executable) { WorkingDirectory = Root, UseShellExecute = true });
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            if (!silent) MessageBox.Show(ex.Message, Product, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 2;
+        }
+    }
+
+    static void Extract(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        foreach (string file in Files)
+        {
+            using (var input = Package.GetManifestResourceStream(file))
+            using (var output = new FileStream(Path.Combine(directory, file), FileMode.CreateNew, FileAccess.Write))
+            {
+                if (input == null || input.Length == 0) throw new InvalidDataException(file);
+                input.CopyTo(output);
+            }
+        }
+        File.Copy(Package.Location, Path.Combine(directory, "Uninstall.exe"));
+    }
+
+    // Only files owned by this package are ever removed. Keep any other files in place.
+    static void Clean(string directory)
+    {
+        if (!Directory.Exists(directory)) return;
+        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("La carpeta de instalación es un enlace. Revisa su ubicación.");
+        foreach (string name in Files.Concat(new[] { "Uninstall.exe" }))
+            File.Delete(Path.Combine(directory, name));
+        if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
+    }
+
+    static void Install()
+    {
+        string runtime = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "dotnet", "shared", "Microsoft.WindowsDesktop.App");
+        if (!Directory.Exists(runtime) || Directory.GetDirectories(runtime, "8.0.*").Length == 0)
+            throw new InvalidOperationException("Se requiere .NET Desktop Runtime 8 para Windows x64.");
+        string staging = Root + ".install-" + Guid.NewGuid().ToString("N");
+        string backup = Root + ".previous-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            Extract(staging);
+            if (Directory.Exists(Root))
+            {
+                if ((File.GetAttributes(Root) & FileAttributes.ReparsePoint) != 0 ||
+                    !File.Exists(Uninstaller) || !File.Exists(Executable) ||
+                    Directory.EnumerateFileSystemEntries(Root).Any(path =>
+                        !Files.Contains(Path.GetFileName(path)) && Path.GetFileName(path) != "Uninstall.exe"))
+                    throw new IOException("La carpeta de destino contiene otros archivos. Revísala antes de actualizar.");
+                Directory.Move(Root, backup);
+            }
+            try
+            {
+                Directory.Move(staging, Root);
+                Register();
+            }
+            catch
+            {
+                if (Directory.Exists(Root) && !Directory.Exists(staging)) Directory.Move(Root, staging);
+                if (Directory.Exists(backup)) Directory.Move(backup, Root);
+                else Unregister();
+                throw;
+            }
+            Clean(backup);
+        }
+        finally { Clean(staging); }
+    }
+
+    static void Register()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Link));
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+        dynamic shortcut = shell.CreateShortcut(Link);
+        shortcut.TargetPath = Executable;
+        shortcut.WorkingDirectory = Root;
+        shortcut.IconLocation = Executable + ",0";
+        shortcut.Save();
+        using (var key = Registry.CurrentUser.CreateSubKey(UninstallKey))
+        {
+            key.SetValue("DisplayName", Product);
+            key.SetValue("DisplayVersion", Package.GetName().Version.ToString(3));
+            key.SetValue("DisplayIcon", Executable);
+            key.SetValue("InstallLocation", Root);
+            key.SetValue("UninstallString", "\"" + Uninstaller + "\"");
+            key.SetValue("QuietUninstallString", "\"" + Uninstaller + "\" /silent");
+            key.SetValue("NoModify", 1);
+            key.SetValue("NoRepair", 1);
+        }
+    }
+
+    static void Unregister()
+    {
+        File.Delete(Link);
+        Registry.CurrentUser.DeleteSubKey(UninstallKey, false);
+        using (var key = Registry.CurrentUser.OpenSubKey(RunKey, true))
+            if (key != null && (string)key.GetValue("CodexMatrix") == "\"" + Executable + "\"")
+                key.DeleteValue("CodexMatrix", false);
+    }
+
+    static void Remove()
+    {
+        // Move the executing image out of the installation directory before cleanup.
+        string temporary = Path.Combine(Path.GetTempPath(), "CodexMatrix-" + Guid.NewGuid().ToString("N") + ".exe");
+        File.Move(Uninstaller, temporary);
+        try
+        {
+            Clean(Root);
+            Unregister();
+        }
+        catch
+        {
+            Directory.CreateDirectory(Root);
+            File.Move(temporary, Uninstaller);
+            throw;
+        }
+    }
+
+    static void VerifyPayload()
+    {
+        string scratch = Path.Combine(Path.GetTempPath(), "MatrixTest-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Extract(scratch);
+            if (AssemblyName.GetAssemblyName(Path.Combine(scratch, "CodexMatrix.dll")).Name != "CodexMatrix")
+                throw new InvalidDataException("El paquete contiene otra aplicación.");
+            string draft = Path.Combine(scratch, "test-draft");
+            File.WriteAllText(draft, "test");
+            Clean(scratch);
+            if (File.ReadAllText(draft) != "test" || Directory.GetFiles(scratch).Length != 1)
+                throw new IOException("No se conservó el borrador de prueba.");
+            File.Delete(draft);
+        }
+        finally { Clean(scratch); }
+    }
+}

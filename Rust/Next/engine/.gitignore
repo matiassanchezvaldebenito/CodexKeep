@@ -1,0 +1,4 @@
+/target/
+/check.log
+/keep-soak-*.log
+*.ids
