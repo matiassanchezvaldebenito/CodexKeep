@@ -25,6 +25,7 @@ mod repo_menu;
 mod requests;
 mod soak;
 mod startup;
+mod stream;
 mod sync;
 mod tray;
 mod vault;

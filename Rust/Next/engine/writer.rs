@@ -16,7 +16,7 @@ use std::{
 };
 
 pub enum Event {
-    Started(String, Sender<()>),
+    Started(String, Sender<()>, crate::stream::Stream),
     Ask(String, Sender<bool>, std::time::Instant),
     InterruptFailed(bool),
     Ended(bool),
@@ -57,7 +57,13 @@ pub fn launch(
         owner: profile.owner.clone(),
     };
     let (stop, rx) = mpsc::channel();
-    if active.client() != req.client || !emit(Event::Started(active.turn().to_owned(), stop)) {
+    if active.client() != req.client
+        || !emit(Event::Started(
+            active.turn().to_owned(),
+            stop,
+            rpc.stream.take().unwrap_or_default(),
+        ))
+    {
         return Some(State::Uncertain);
     }
     thread::spawn(move || {
@@ -186,10 +192,16 @@ fn direct_writer_over_stdio() {
             rx.recv_timeout(Duration::from_secs(8))
                 .expect("writer event")
         };
-        let Event::Started(turn, stop) = receive() else {
+        let Event::Started(turn, stop, stream) = receive() else {
             panic!("missing direct turn")
         };
         assert_eq!(turn, "one");
+        assert!(stream.take("other", "one").is_none());
+        assert_eq!(
+            stream.take("synthetic", "one"),
+            Some(("a".into(), "respuesta".into()))
+        );
+        assert!(stream.take("synthetic", "one").is_none());
         if mode == "stop" {
             stop.send(()).unwrap();
         } else {

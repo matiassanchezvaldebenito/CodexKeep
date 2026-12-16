@@ -106,7 +106,7 @@ impl Deferred {
     }
 }
 
-fn writer_frame(line: &[u8]) -> Result<Option<Value>> {
+fn writer_frame(line: &[u8], stream: &crate::stream::Stream) -> Result<Option<Value>> {
     let v: Value = serde_json::from_slice(line).map_err(|_| DISCONNECTED)?;
     if v.get("id").is_some() {
         // Responses can contain full history. Only server requests are deferred.
@@ -119,6 +119,7 @@ fn writer_frame(line: &[u8]) -> Result<Option<Value>> {
         }
         return Ok(Some(v));
     }
+    stream.ingest(&v);
     let p = &v["params"];
     let method = &v["method"];
     let params = match method.as_str() {
@@ -139,7 +140,11 @@ fn writer_frame(line: &[u8]) -> Result<Option<Value>> {
     Ok(Some(json!({"method":method,"params":params})))
 }
 
-fn pump_writer(mut source: impl BufRead, tx: std::sync::mpsc::SyncSender<Value>) {
+fn pump_writer(
+    mut source: impl BufRead,
+    tx: std::sync::mpsc::SyncSender<Value>,
+    stream: crate::stream::Stream,
+) {
     use std::io::Read;
     // One 64 MiB inline image plus base64 overhead. Do not keep a large line
     // buffer between messages or wait for an unbounded line.
@@ -155,7 +160,7 @@ fn pump_writer(mut source: impl BufRead, tx: std::sync::mpsc::SyncSender<Value>)
         {
             break;
         }
-        let Ok(frame) = writer_frame(&line) else {
+        let Ok(frame) = writer_frame(&line, &stream) else {
             break;
         };
         drop(line);
@@ -168,6 +173,7 @@ fn pump_writer(mut source: impl BufRead, tx: std::sync::mpsc::SyncSender<Value>)
 }
 
 pub struct Reader {
+    pub stream: Option<crate::stream::Stream>,
     connection: u64,
     deferred: Option<Deferred>,
     child: Child,
@@ -230,10 +236,12 @@ impl Reader {
             .map_err(|_| "inicio de Codex")?;
         let stdout = child.stdout.take().ok_or("stdout")?;
         let stdin = child.stdin.take().ok_or("stdin")?;
+        let stream = writer.then(crate::stream::Stream::default);
+        let collector = stream.clone();
         let (tx, events) = sync_channel(8);
         std::thread::spawn(move || {
-            if writer {
-                return pump_writer(BufReader::new(stdout), tx);
+            if let Some(collector) = collector {
+                return pump_writer(BufReader::new(stdout), tx, collector);
             }
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
@@ -246,6 +254,7 @@ impl Reader {
             }
         });
         let mut r = Self {
+            stream,
             connection: NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             deferred: writer.then(Deferred::default),
             child,
@@ -498,7 +507,7 @@ fn history(v: &Value) -> Result<Vec<(bool, String)>> {
                         .collect::<Vec<_>>();
                     out.push((true, parts.join("\n")))
                 }
-                Some("agentMessage") => {
+                Some("agentMessage") if crate::stream::visible(item) => {
                     if let Some(t) = item["text"].as_str() {
                         out.push((false, t.into()))
                     }
@@ -508,6 +517,11 @@ fn history(v: &Value) -> Result<Vec<(bool, String)>> {
         }
     }
     Ok(out)
+}
+#[test]
+fn history_omits_hidden_agent_text() {
+    let data = json!({"data":[{"items":[{"type":"agentMessage","text":"hidden","moderation":{"display":{"mode":"hide"}}}]}]});
+    assert!(history(&data).unwrap().is_empty());
 }
 #[test]
 fn roles_and_order() {
@@ -553,7 +567,7 @@ mod direct_tests {
         ];
         let wire = frames.iter().map(|v| format!("{v}\n")).collect::<String>();
         let (tx, rx) = sync_channel(8);
-        pump_writer(wire.as_bytes(), tx);
+        pump_writer(wire.as_bytes(), tx, Default::default());
         let data: Vec<_> = rx.into_iter().collect();
         assert_eq!(data.len(), 3);
         assert_eq!(data[0], frames[1]);
@@ -594,6 +608,6 @@ mod direct_tests {
         assert!(inbox.push(json!({})).is_err());
         assert!(inbox.failed);
         let big = json!({"id":1,"method":"tool","params":"x".repeat(MAX_EVENT)});
-        assert!(writer_frame(big.to_string().as_bytes()).is_err());
+        assert!(writer_frame(big.to_string().as_bytes(), &Default::default()).is_err());
     }
 }

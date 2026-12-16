@@ -31,6 +31,12 @@ fn main() {
                 if mode == "lost" {
                     return;
                 }
+                for part in ["res", "puesta"] {
+                    println!(
+                        "{}",
+                        json!({"method":"item/agentMessage/delta","params":{"threadId":"synthetic","turnId":"one","itemId":"a","delta":part}})
+                    );
+                }
                 if mode == "decline" {
                     // This request precedes the turn/start response.
                     println!(

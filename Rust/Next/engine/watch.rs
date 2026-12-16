@@ -467,6 +467,11 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
             fields[12] = u8::from(d.uncertain(slot)).to_string();
         }
         crate::append_messages(&mut text, &fields, m);
+        if let Some(part) = desk.and_then(|d| d.preview(slot)) {
+            text.push_str("A\t");
+            text.push_str(&crate::clean(part));
+            text.push('\n');
+        }
     }
     text
 }
@@ -479,7 +484,8 @@ unsafe fn paint(hwnd: H, panels: &[Panel], desk: Option<&Desk>) -> Result<()> {
             continue;
         };
         let readonly = !desk.is_some_and(|d| d.enabled(slot));
-        if native::inspect_matrix(idx, 7) != items.len() as i32
+        let streamed = i32::from(desk.is_some_and(|d| d.preview(slot).is_some()));
+        if native::inspect_matrix(idx, 7) != items.len() as i32 + streamed
             || native::inspect_matrix(idx, 8) != items.iter().filter(|(u, _)| *u).count() as i32
             || SendMessageW(GetDlgItem(hwnd, 100 + idx as i32), 0xcf, readonly as H, 0) == 0
         {
@@ -1141,6 +1147,9 @@ unsafe fn pump(
                     let _ = d.flush();
                     repaint |= old != d.error;
                     if poll_after_dispatch(hwnd, &msg) {
+                        for live in d.streams.values_mut() {
+                            repaint |= live.refresh();
+                        }
                         released.retain(|(owner, id, client, released_at)| {
                             if released_at.elapsed() < Duration::from_secs(12) {
                                 return true;
@@ -1208,7 +1217,11 @@ unsafe fn pump(
                     .position(|(owner, t)| *owner == i && *t == id)
                     .filter(|s| d.client(*s) == Some(client.as_str()) && d.pending_direct(*s));
                 match event {
-                    Event::Started(turn, stop) => {
+                    Event::Started(turn, stop, pipe) => {
+                        d.streams.insert(
+                            client.clone(),
+                            crate::stream::Live::new(id.clone(), turn.clone(), pipe),
+                        );
                         d.writers.insert(key, stop);
                         Update::Sent(id, client, State::Started(turn))
                     }
@@ -1249,6 +1262,7 @@ unsafe fn pump(
                     }
                     Event::Ended(confirmed) => {
                         approvals.remove(&key);
+                        d.streams.remove(&client);
                         d.writers.remove(&key);
                         paint(hwnd, panels, Some(d))?;
                         if confirmed && slot.is_some() {

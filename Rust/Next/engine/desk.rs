@@ -91,6 +91,7 @@ pub struct Desk {
     hidden: Vec<(usize, usize)>,
     active: Vec<bool>,
     // Opt-in for this session only. Slots can be reindexed by another profile.
+    pub streams: std::collections::HashMap<String, crate::stream::Live>,
     pub writers: std::collections::HashMap<(usize, String), std::sync::mpsc::Sender<()>>,
     direct_routes: std::collections::HashSet<(usize, String)>,
     recent: Vec<History>,
@@ -564,6 +565,7 @@ impl Desk {
                 order,
                 hidden,
                 active: vec![false; n],
+                streams: Default::default(),
                 writers: Default::default(),
                 direct_routes: Default::default(),
                 recent: vec![History::new(); n],
@@ -834,6 +836,17 @@ impl Desk {
     // An unresolved direct turn survives restart. The opt-in for new turns does not.
     pub fn pending_direct(&self, slot: usize) -> bool {
         self.enabled(slot) && self.data["state"][self.key(slot)]["pending"]["direct"] == true
+    }
+    pub fn preview(&self, slot: usize) -> Option<&str> {
+        if self.streams.is_empty() || !self.active_direct(slot) {
+            return None;
+        }
+        let (owner, id) = &self.routes[slot];
+        let pending = &self.data["state"][self.key(slot)]["pending"];
+        let live = self.streams.get(self.client(slot)?)?;
+        let (item, text) = live.latest.as_ref()?;
+        (!text.is_empty() && outbox::preview_allowed(self.recent[*owner].get(id)?, pending, item))
+            .then_some(text)
     }
     pub fn active_direct(&self, slot: usize) -> bool {
         self.client(slot).is_some() && can_interrupt(&self.data["state"][self.key(slot)]["pending"])
@@ -1548,6 +1561,29 @@ mod tests {
         assert!(d.prepare(0, "").is_err());
         assert_eq!(d.files(0), files[..1]);
         cleanup_attachments(root, d, files)
+    }
+    #[test]
+    fn partial_response_is_scoped_and_disappears_when_history_catches_up() {
+        let (root, mut d, old) = queued_fixture("preview");
+        d.response(0, ID, &old.client, State::NotSent);
+        d.toggle_direct(0).unwrap();
+        d.draft(0, "run".into());
+        let req = d.prepare(0, "run").unwrap();
+        d.response(0, ID, &req.client, State::Started("turn".into()));
+        let pipe = crate::stream::Stream::default();
+        pipe.ingest(&json!({"method":"item/agentMessage/delta","params":{"threadId":ID,"turnId":"turn","itemId":"agent","delta":"hello"}}));
+        let mut live = crate::stream::Live::new(ID.into(), "turn".into(), pipe);
+        assert!(live.refresh());
+        d.streams.insert(req.client.clone(), live);
+        assert_eq!(d.preview(0), Some("hello"));
+        assert!(d.preview(1).is_none());
+        let page = json!({"data":[{"id":"turn","status":"inProgress","items":[{"id":"agent","type":"agentMessage","text":"hello"}]}]});
+        d.observe(0, Some(History::from([(ID.into(), outbox::turns(&page))])));
+        assert!(d.preview(0).is_none());
+        assert!(d.active_direct(0));
+        d.observe(0, None);
+        assert!(d.preview(0).is_none());
+        cleanup(root, d);
     }
     #[test]
     fn live_writer_can_stop_after_reader_recovers_without_releasing_hold() {

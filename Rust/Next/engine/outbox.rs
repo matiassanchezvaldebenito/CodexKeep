@@ -28,10 +28,34 @@ fn uuid() -> Result<String> {
 #[derive(Clone, PartialEq, Default)]
 pub struct Turn {
     id: String,
+    agents: Vec<String>,
     status: String,
     client: Option<String>,
     input: Option<std::sync::Arc<Value>>,
 }
+// A preview is only appended until this item first appears in authoritative
+// history. Never duplicate an agent message or infer delivery from streamed text.
+pub fn preview_allowed(history: &[Turn], p: &Value, item: &str) -> bool {
+    let Some(turn) = p["turnId"].as_str() else {
+        return false;
+    };
+    if item.is_empty() || turn.is_empty() || p["hold"] == true || p["direct"] != true {
+        return false;
+    }
+    let Some(latest) = history.first() else {
+        return p["after"].is_null();
+    };
+    if latest.id != turn {
+        return p["after"] == latest.id;
+    }
+    latest.status == "inProgress"
+        && latest
+            .client
+            .as_ref()
+            .is_none_or(|client| p["client"] == *client)
+        && latest.agents.iter().all(|id| !id.is_empty() && id != item)
+}
+
 pub type History = HashMap<String, Vec<Turn>>;
 pub fn turns(data: &Value) -> Vec<Turn> {
     data["data"]
@@ -76,7 +100,14 @@ pub fn turns(data: &Value) -> Vec<Turn> {
                     }
                     std::sync::Arc::new(value)
                 });
+            let agents = t["items"]
+                .as_array()?
+                .iter()
+                .filter(|i| i["type"] == "agentMessage")
+                .map(|i| i["id"].as_str().unwrap_or_default().to_owned())
+                .collect();
             Some(Turn {
+                agents,
                 id,
                 client,
                 input,
@@ -327,6 +358,7 @@ mod tests {
     use super::*;
     fn row(id: &str) -> Turn {
         Turn {
+            agents: vec![],
             id: id.into(),
             status: "completed".into(),
             client: None,

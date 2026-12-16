@@ -72,6 +72,8 @@ Enter envía el mensaje y sus adjuntos y Mayús + Enter inserta una línea. El t
 
 Por defecto, los mensajes van a la cola de Codex. Para enviar desde el propio cliente, elige **Usar modo directo…** en el menú de un cuadro sin mensajes pendientes. El cambio afecta solo a ese hilo y a esa cuenta durante la sesión. Puedes volver a la cola desde el mismo menú. El modo directo requiere un hilo disponible, una cola vacía y una política compatible. Si falla la comprobación previa, el mensaje vuelve al borrador.
 
+Mientras el turno está en curso, el cuadro muestra una vista previa del último mensaje del asistente. Se actualiza como máximo una vez por ciclo de 300 ms y conserva hasta 64 KiB de texto en memoria. El historial de Codex sustituye esa vista previa al recibir el mismo mensaje. El texto parcial no confirma la entrega ni libera la instrucción en cola.
+
 **Detener turno directo…** solicita la interrupción del turno iniciado por CodexKeep en esa conexión. La instrucción adicional vuelve al borrador. Espera la confirmación antes de volver a enviar. Si se pierde la conexión, comprueba el historial real en Codex antes de recuperar el pendiente con **Revisar envío**.
 
 Las solicitudes de ejecución compatibles muestran la carpeta y el comando. Lee el comando completo antes de permitirlo una vez. Enter, Escape, cerrar el diálogo o dejar que caduque la solicitud la rechazan. El cliente no concede permisos de sesión. Usa la cola de Codex si necesitas otros tipos de autorización.
