@@ -628,7 +628,9 @@ unsafe extern "system" fn edit_proc(e: H, m: u32, a: H, b: H) -> H {
                 SendMessageW(e, 0xb1, 0, -1);
                 return 0;
             }
-            0x302 if IsClipboardFormatAvailable(15) != 0 || IsClipboardFormatAvailable(8) != 0 || IsClipboardFormatAvailable(2) != 0 => {
+            // Ctrl+V may arrive as WM_CHAR instead of WM_PASTE.
+            0x302 | 0x102 if (m == 0x302 || a == 0x16)
+                && (IsClipboardFormatAvailable(15) != 0 || IsClipboardFormatAvailable(8) != 0 || IsClipboardFormatAvailable(2) != 0) => {
                 emit("paste", i, "");
                 return 0;
             }
@@ -842,14 +844,29 @@ unsafe extern "system" fn proc(h: H, m: u32, a: H, b: H) -> H {
             let mut p = [0; 2];
             DragQueryPoint(a, &mut p);
             let mut paths = Vec::new();
-            for k in 0..DragQueryFileW(a, u32::MAX, std::ptr::null_mut(), 0) {
-                let mut buf = vec![0; 32768];
-                let n = DragQueryFileW(a, k, buf.as_mut_ptr(), 32768);
-                paths.push(String::from_utf16_lossy(&buf[..n as usize]));
+            let count = DragQueryFileW(a, u32::MAX, std::ptr::null_mut(), 0);
+            for k in 0..count {
+                let len = DragQueryFileW(a, k, std::ptr::null_mut(), 0);
+                if !(1..32768).contains(&len) {
+                    break;
+                }
+                let mut buf = vec![0; len as usize + 1];
+                if DragQueryFileW(a, k, buf.as_mut_ptr(), len + 1) != len {
+                    break;
+                }
+                let Ok(path) = String::from_utf16(&buf[..len as usize]) else {
+                    break;
+                };
+                if path.contains(['\0', '\n', '\r']) {
+                    break;
+                }
+                paths.push(path);
             }
             DragFinish(a);
-            if let Some(i) = ui(|u| u.hit(dip(p[0]), dip(p[1]))) {
-                emit("drop", i, &paths.join("\n"));
+            if paths.len() == count as usize {
+                if let Some(i) = ui(|u| u.hit(dip(p[0]), dip(p[1]))) {
+                    emit("drop", i, &paths.join("\n"));
+                }
             }
         }
 

@@ -10,6 +10,12 @@ Este documento describe el [ejecutable nativo de CodexKeep](Rust/Next/engine/REA
 
 El indicador de rama lee metadatos locales de Git. No inicia procesos de Git ni consulta remotos. Las rutas manuales se guardan cifradas por cuenta e hilo y no se añaden a las instrucciones enviadas a Codex.
 
+## Archivos y capturas
+
+Al adjuntar archivos existentes se guardan referencias locales. Los originales conservan su protección y pueden cambiar antes del envío. Las rutas de documentos forman parte del texto que recibe Codex. Comprueba el contenido y el destino antes de enviar.
+
+Las imágenes pegadas se conservan como archivos cifrados con DPAPI en `%LOCALAPPDATA%/CodexKeep/Native/Paste`. Cada captura usa un identificador propio que se comprueba al descifrarla. La imagen se procesa en memoria al preparar el envío. La protección local no cubre el portapapeles de Windows ni las copias gestionadas por Codex. Los archivos cifrados permanecen en la carpeta tras quitar el adjunto o enviarlo. Borrarlos manualmente puede impedir recuperar un borrador.
+
 ## Cuentas y envíos
 
 Los perfiles personalizados requieren directorios separados. CodexKeep asigna `CODEX_HOME` al proceso correspondiente y [comprueba la identidad](Rust/Next/engine/sync.rs) durante la lectura y [antes del envío](Rust/Next/engine/outbox.rs). Los perfiles comparten la identidad de Windows y el archivo cifrado. Para aislar a personas distintas, usa cuentas de Windows separadas.

@@ -30,7 +30,7 @@ pub struct Turn {
     id: String,
     status: String,
     client: Option<String>,
-    text: Option<String>,
+    input: Option<std::sync::Arc<Value>>,
 }
 pub type History = HashMap<String, Vec<Turn>>;
 pub fn turns(data: &Value) -> Vec<Turn> {
@@ -48,16 +48,38 @@ pub fn turns(data: &Value) -> Vec<Turn> {
                 .and_then(|u| u["clientId"].as_str())
                 .or_else(|| t["clientTurnId"].as_str())
                 .map(str::to_owned);
-            let text = user
-                .and_then(|u| u["content"].as_array())
-                .and_then(|parts| match parts.as_slice() {
-                    [only] if only["type"] == "text" => only["text"].as_str().map(str::to_owned),
-                    _ => None,
+            // Never retain an inline image or a partial projection of a message.
+            // A strong identifier needs no content fallback. Share the remaining
+            // small inputs between the reader, snapshots and receipt checks.
+            let input = user
+                .filter(|_| client.is_none())
+                .map(|u| &u["content"])
+                .filter(|content| {
+                    content.as_array().is_some_and(|parts| {
+                        !parts.is_empty()
+                            && parts.iter().all(|part| {
+                                matches!(part["type"].as_str(), Some("text" | "localImage"))
+                            })
+                    })
+                })
+                .map(|content| {
+                    let mut value = content.clone();
+                    // Codex may echo empty editor spans, even when none were sent.
+                    for part in value.as_array_mut().unwrap() {
+                        if part["type"] == "text" {
+                            for key in ["text_elements", "textElements"] {
+                                if part[key].as_array().is_some_and(Vec::is_empty) {
+                                    part.as_object_mut().unwrap().remove(key);
+                                }
+                            }
+                        }
+                    }
+                    std::sync::Arc::new(value)
                 });
             Some(Turn {
                 id,
                 client,
-                text,
+                input,
                 // Desktop reads may show an unfinished turn as interrupted.
                 status: if t["status"] == "interrupted" && t["completedAt"].is_null() {
                     "inProgress".into()
@@ -68,19 +90,27 @@ pub fn turns(data: &Value) -> Vec<Turn> {
         })
         .collect()
 }
+#[cfg(test)]
 pub fn pending(text: &str, history: &[Turn]) -> Result<Value> {
-    if text.trim().is_empty() {
+    pending_with_files(text, &[], history)
+}
+
+pub fn pending_with_files(text: &str, files: &[String], history: &[Turn]) -> Result<Value> {
+    if text.trim().is_empty() && files.is_empty() {
         return Err("vacío");
     }
-    Ok(
-        json!({"text":text,"client":uuid()?,"after":history.first().map(|t|t.id.as_str()),"accepted":false}),
-    )
+    let mut pending = json!({"text":text,"client":uuid()?,"after":history.first().map(|t|t.id.as_str()),"accepted":false});
+    if !files.is_empty() {
+        pending["files"] = json!(files);
+    }
+    Ok(pending)
 }
 #[derive(PartialEq, Debug)]
 pub enum Receipt {
     Waiting,
     Completed,
     Recover,
+    Review,
 }
 pub fn receipt(p: &Value, history: &[Turn]) -> Receipt {
     let Some(client) = p["client"].as_str() else {
@@ -89,23 +119,48 @@ pub fn receipt(p: &Value, history: &[Turn]) -> Receipt {
     let mut matched = history
         .iter()
         .position(|t| t.client.as_deref() == Some(client));
-    // Desktop can omit client ids. Require acknowledgment and a unique new text.
-    if matched.is_none() && p["accepted"] == true && p["text"].is_string() {
-        if let Some(end) = history
-            .iter()
-            .position(|t| Some(t.id.as_str()) == p["after"].as_str())
-        {
+    // Without an ID, only a unique, complete match after the saved boundary
+    // can confirm delivery. An image is not proof of the original local path.
+    if matched.is_none() && p["accepted"] == true {
+        if let (Some(text), Some(end)) = (
+            p["text"].as_str(),
+            history
+                .iter()
+                .position(|t| Some(t.id.as_str()) == p["after"].as_str()),
+        ) {
+            let files: Vec<String> = match p.get("files") {
+                None => vec![],
+                Some(value) => match serde_json::from_value(value.clone()) {
+                    Ok(files) => files,
+                    Err(_) => return Receipt::Waiting,
+                },
+            };
+            let expected = crate::attachments::input(text, &files);
             let mut hits = history[..end]
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| t.client.is_none() && t.text.as_deref() == p["text"].as_str());
+                .filter(|(_, t)| t.client.is_none() && t.input.as_deref() == Some(&expected));
             matched = hits.next().map(|(i, _)| i);
             if hits.next().is_some() {
-                return Receipt::Waiting;
+                return Receipt::Review;
             }
         }
     }
     let Some(idx) = matched else {
+        // The first turn has no prior boundary. A converted image also loses
+        // its local path. Never release a queued message on ambiguous evidence.
+        if p["accepted"] == true
+            && history.first().is_some_and(|t| {
+                Some(t.id.as_str()) != p["after"].as_str()
+                    && t.client.is_none()
+                    && matches!(
+                        t.status.as_str(),
+                        "completed" | "interrupted" | "failed" | "cancelled"
+                    )
+            })
+        {
+            return Receipt::Review;
+        }
         return Receipt::Waiting;
     };
     match history[idx].status.as_str() {
@@ -119,13 +174,15 @@ fn delivered(p: &Value, history: &[Turn]) -> bool {
     receipt(p, history) == Receipt::Completed
 }
 pub struct Request {
+    pub follow_up_to: Option<String>,
     pub thread: String,
     pub owner: Owner,
     pub text: String,
+    pub files: Vec<String>,
     pub client: String,
 }
 pub enum Command {
-    Submit(Request),
+    Submit(u64, Request),
     Open(String),
     More(String),
     SetThreads(Vec<String>, std::collections::HashSet<String>),
@@ -171,7 +228,7 @@ pub fn open_desktop(p: &Profile, thread: &str, rpc: &mut Reader) -> bool {
 }
 impl Request {
     pub fn params(&self) -> Value {
-        json!({"threadId":self.thread,"clientUserMessageId":self.client,"input":[{"type":"text","text":self.text}]})
+        json!({"threadId":self.thread,"clientUserMessageId":self.client,"input":crate::attachments::input(&self.text, &self.files)})
     }
     pub fn submit(&self, profile: &Profile, rpc: &mut Reader) -> State {
         if profile.owner.as_ref() != Some(&self.owner) || !profile.ids.contains(&self.thread) {
@@ -184,10 +241,25 @@ impl Request {
         if !rpc.same_thread(&self.thread) {
             return State::NotSent;
         }
+        if crate::attachments::validate(&self.files).is_err() {
+            return State::NotSent;
+        }
+        let mut params = self.params();
+        if crate::clipboard_files::expand(&mut params["input"]).is_err() {
+            return State::NotSent;
+        }
         if rpc.identity().as_ref() != Ok(&self.owner) {
             return State::WrongOwner;
         }
-        match rpc.enqueue(self.params()) {
+        if let Some(expected) = &self.follow_up_to {
+            if !rpc.queue_empty(&self.thread) || !rpc.latest_completed(&self.thread, expected) {
+                return State::NotSent;
+            }
+            if rpc.identity().as_ref() != Ok(&self.owner) {
+                return State::WrongOwner;
+            }
+        }
+        match rpc.enqueue(params) {
             Ok(v) if v["queuedSubmission"]["id"].is_string() => {
                 if rpc.still_queued(&self.thread, &self.client) {
                     open_desktop(profile, &self.thread, rpc);
@@ -206,9 +278,75 @@ mod tests {
             id: id.into(),
             status: "completed".into(),
             client: None,
-            text: Some("same".into()),
+            input: Some(std::sync::Arc::new(crate::attachments::input("same", &[]))),
         }
     }
+    #[test]
+    fn attachment_receipts_require_the_entire_ordered_input() {
+        let files = vec![r"C:\demo\a.png".to_owned(), r"C:\demo\b.png".to_owned()];
+        assert!(pending("", &[]).is_err());
+        assert!(pending("text", &[]).unwrap().get("files").is_none());
+        let mut p = pending_with_files("", &files, &[row("old")]).unwrap();
+        assert_eq!(p["files"], json!(files));
+        let request = Request {
+            follow_up_to: None,
+            owner: ("user".into(), "workspace".into()),
+            thread: "thread".into(),
+            text: String::new(),
+            files: files.clone(),
+            client: p["client"].as_str().unwrap().into(),
+        };
+        let expected = crate::attachments::input("", &files);
+        assert_eq!(request.params()["input"], expected);
+        let observed = |input: &Value| {
+            turns(&json!({"data":[
+                {"id":"new","status":"completed","items":[{"type":"userMessage","content":input}]},
+                {"id":"old","status":"completed","items":[]}
+            ]}))
+        };
+        assert_eq!(receipt(&p, &observed(&expected)), Receipt::Waiting);
+        p["accepted"] = json!(true);
+        assert_eq!(receipt(&p, &observed(&expected)), Receipt::Completed);
+        for wrong in [
+            crate::attachments::input("", &files[..1]),
+            crate::attachments::input("", &[files[1].clone(), files[0].clone()]),
+            crate::attachments::input("extra", &files),
+        ] {
+            assert_eq!(receipt(&p, &observed(&wrong)), Receipt::Review);
+        }
+    }
+
+    #[test]
+    fn inline_image_needs_a_strong_receipt_and_is_not_retained() {
+        let mut p = pending_with_files("same", &[r"C:\demo\a.png".into()], &[row("old")]).unwrap();
+        p["accepted"] = json!(true);
+        let mut page = json!({"data":[
+            {"id":"new","status":"completed","items":[{"type":"userMessage","content":[
+                {"type":"text","text":"same"},{"type":"image","url":"data:image/png;base64,AA=="}
+            ]}]},
+            {"id":"old","status":"completed","items":[]}
+        ]});
+        let history = turns(&page);
+        assert!(history[0].input.is_none());
+        assert_eq!(receipt(&p, &history), Receipt::Review);
+        assert_eq!(receipt(&p, &[row("new"), row("old")]), Receipt::Review);
+        page["data"][0]["items"][0]["clientId"] = p["client"].clone();
+        assert_eq!(receipt(&p, &turns(&page)), Receipt::Completed);
+    }
+
+    #[test]
+    fn first_turn_without_identifier_requires_review() {
+        let mut p = pending("same", &[]).unwrap();
+        p["accepted"] = json!(true);
+        assert_eq!(receipt(&p, &[row("new")]), Receipt::Review);
+        p["after"] = json!("old");
+        let rows = turns(&json!({"data":[
+            {"id":"new","status":"completed","items":[{"type":"userMessage","content":[{"type":"text","text":"same","text_elements":[]}]}]},
+            {"id":"old","status":"completed","items":[]}
+        ]}));
+        assert_eq!(receipt(&p, &rows), Receipt::Completed);
+    }
+
     #[test]
     fn guard_boundary() {
         let mut p = pending("same", &[row("old")]).unwrap();
@@ -217,7 +355,11 @@ mod tests {
         assert!(!delivered(&p, &[row("old")]));
         assert!(!delivered(&p, &[row("new")]));
         assert!(delivered(&p, &[row("new"), row("old")]));
-        assert!(!delivered(&p, &[row("2"), row("1"), row("old")]));
+        assert_eq!(
+            receipt(&p, &[row("2"), row("1"), row("old")]),
+            Receipt::Review
+        );
+        assert_eq!(receipt(&p, &[row("2")]), Receipt::Review);
         let mut other = row("new");
         other.client = Some("other".into());
         assert!(!delivered(&p, &[other, row("old")]));

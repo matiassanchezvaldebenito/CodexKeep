@@ -42,6 +42,27 @@ struct Worker {
     commands: Sender<Command>,
     join: thread::JoinHandle<()>,
 }
+// A request waiting behind a read must not outlive its verified session.
+fn dispatch(observed: u64, current: u64, submit: impl FnOnce() -> State) -> State {
+    if observed != current {
+        State::NotSent
+    } else {
+        submit()
+    }
+}
+
+#[test]
+fn queued_dispatch_cannot_cross_a_disconnect() {
+    assert!(matches!(
+        dispatch(2, 3, || panic!("stale dispatch")),
+        State::NotSent
+    ));
+    assert!(matches!(
+        dispatch(3, 3, || State::Accepted),
+        State::Accepted
+    ));
+}
+
 fn spawn(
     hwnd: H,
     index: usize,
@@ -110,7 +131,7 @@ fn spawn(
                     }
                 }
             };
-            if matches!(event, Update::Locked) {
+            if matches!(event, Update::Locked | Update::Offline) {
                 identity_epoch += 1;
             }
             if check || monitor || !matches!(event, Update::Unchanged) {
@@ -126,10 +147,11 @@ fn spawn(
                 Duration::from_secs((3u64 << failures).min(30))
             };
             match rx.recv_timeout(delay) {
-                Ok(Command::Submit(req)) if writable => {
-                    let state = rpc
-                        .as_mut()
-                        .map_or(State::NotSent, |r| req.submit(&profile, r));
+                Ok(Command::Submit(observed_epoch, req)) if writable => {
+                    let state = dispatch(observed_epoch, identity_epoch, || {
+                        rpc.as_mut()
+                            .map_or(State::NotSent, |r| req.submit(&profile, r))
+                    });
                     previous = None;
                     if matches!(state, State::WrongOwner) {
                         identity_epoch += 1;
@@ -337,6 +359,11 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
                 }
             }
             if let Some(text) = d.pending_text(slot) {
+                let text = if text.trim().is_empty() {
+                    "Adjuntos"
+                } else {
+                    text
+                };
                 fields[2] = format!(
                     "Pendiente · {}",
                     crate::clean(
@@ -355,6 +382,7 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
             if d.detail(slot, Detail::Note).is_some_and(|v| !v.is_empty()) {
                 fields[5] = "1".into();
             }
+            fields[15] = crate::clean(&crate::attachments::names(&d.files(slot)));
             fields[4] = crate::clean(draft);
             fields[6] = u8::from(pending && !d.uncertain(slot)).to_string();
             fields[11] = u8::from(d.queued(slot)).to_string();
@@ -447,6 +475,11 @@ fn only_the_draft_timer_recovers_missed_notifications() {
     assert!(!poll_after_dispatch(124, &msg));
     msg.2 = 1;
     assert!(!poll_after_dispatch(123, &msg));
+}
+
+unsafe fn warn(hwnd: H, reason: &str) {
+    let text = reason.encode_utf16().chain([0]).collect::<Vec<_>>();
+    MessageBoxW(hwnd, text.as_ptr(), std::ptr::null(), 48);
 }
 
 unsafe fn pump(
@@ -611,8 +644,36 @@ unsafe fn pump(
                             }
                             repaint |= branches.refresh(d) || d.error;
                         }
+                        "attach" | "drop" | "paste" | "removeFile" if d.enabled(index) => {
+                            let result = match action.as_str() {
+                                "removeFile" => text
+                                    .parse()
+                                    .map_err(|_| "Adjunto no disponible")
+                                    .and_then(|n| d.remove_file(index, n)),
+                                _ => {
+                                    let selected = match action.as_str() {
+                                        "attach" => crate::folder::choose_files(hwnd),
+                                        "paste" => crate::clipboard_files::paste(hwnd),
+                                        _ => Ok(text.split('\n').map(str::to_owned).collect()),
+                                    };
+                                    selected.and_then(|paths| {
+                                        if paths.is_empty() {
+                                            Ok(())
+                                        } else {
+                                            d.attach(index, &paths)
+                                        }
+                                    })
+                                }
+                            };
+                            if let Err(reason) = result {
+                                warn(hwnd, reason);
+                            }
+                            repaint = true;
+                        }
                         "queue" => {
-                            let _ = d.queue(index, &text);
+                            if let Err(reason) = d.queue(index, &text) {
+                                warn(hwnd, reason);
+                            }
                             repaint = true;
                         }
                         "cancelNext" => {
@@ -620,18 +681,24 @@ unsafe fn pump(
                             repaint = true;
                         }
                         "send" => {
-                            if let Ok(req) = d.prepare(index, &text) {
-                                let i = d.routes[index].0;
-                                if let Err(mpsc::SendError(Command::Submit(req))) =
-                                    workers[i].commands.send(Command::Submit(req))
-                                {
-                                    d.response(i, &req.thread, &req.client, State::NotSent);
+                            match d.prepare(index, &text) {
+                                Ok(req) => {
+                                    let i = d.routes[index].0;
+                                    if let Err(mpsc::SendError(Command::Submit(_, req))) = workers
+                                        [i]
+                                        .commands
+                                        .send(Command::Submit(identity_epochs[i], req))
+                                    {
+                                        d.response(i, &req.thread, &req.client, State::NotSent);
+                                    }
                                 }
+                                Err("vacío") => {}
+                                Err(reason) => warn(hwnd, reason),
                             }
                             repaint = true;
                         }
                         "resolve" if d.uncertain(index) => {
-                            let body="El mensaje puede haber llegado. Comprueba el hilo antes de volver a enviarlo.\n\nSi ya lo revisaste, puedes recuperar el texto en el borrador sin enviarlo.\n\n¿Recuperar el texto? Elige No para abrir el hilo en Codex.\0".encode_utf16().collect::<Vec<_>>();
+                            let body="El mensaje puede haber llegado. Comprueba el hilo antes de volver a enviarlo.\n\nSi ya lo revisaste, puedes recuperar el texto y los adjuntos en el borrador sin enviarlos.\n\n¿Recuperar el mensaje y sus adjuntos? Elige No para abrir el hilo en Codex.\0".encode_utf16().collect::<Vec<_>>();
                             let title = "CodexKeep · Revisar envío\0"
                                 .encode_utf16()
                                 .collect::<Vec<_>>();
@@ -793,8 +860,9 @@ unsafe fn pump(
                     d.observe(i, Some(h.clone()));
                     for slot in waiting {
                         if let Ok(req) = d.prepare_queued(slot) {
-                            if let Err(mpsc::SendError(Command::Submit(req))) =
-                                workers[i].commands.send(Command::Submit(req))
+                            if let Err(mpsc::SendError(Command::Submit(_, req))) = workers[i]
+                                .commands
+                                .send(Command::Submit(identity_epochs[i], req))
                             {
                                 d.response(i, &req.thread, &req.client, State::NotSent);
                             }
@@ -810,10 +878,12 @@ unsafe fn pump(
             }
             if matches!(
                 &update,
-                Update::Locked | Update::Sent(_, _, State::WrongOwner)
+                Update::Offline | Update::Locked | Update::Sent(_, _, State::WrongOwner)
             ) {
                 identity_epochs[i] += 1;
-                if editor.as_ref().is_some_and(|e| d.routes[e.slot].0 == i) {
+                if !matches!(update, Update::Offline)
+                    && editor.as_ref().is_some_and(|e| d.routes[e.slot].0 == i)
+                {
                     editor = None;
                 }
                 if picker_owner == i {
@@ -1050,6 +1120,11 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
         SendMessageW(hwnd, 0x201, 1, click);
         SendMessageW(hwnd, 0x202, 0, click);
         assert_eq!(desk::actions(), [("repo".to_owned(), 1, String::new())]);
+        let bottom = native::inspect_matrix(1, 3);
+        let attach = (x | ((bottom - 18) << 16)) as H;
+        SendMessageW(hwnd, 0x201, 1, attach);
+        SendMessageW(hwnd, 0x202, 0, attach);
+        assert_eq!(desk::actions(), [("attach".to_owned(), 1, String::new())]);
         let edit = GetDlgItem(hwnd, 100);
         let extra: Vec<_> = " extra\0".encode_utf16().collect();
         SendMessageW(edit, 0xc2, 1, extra.as_ptr() as H);

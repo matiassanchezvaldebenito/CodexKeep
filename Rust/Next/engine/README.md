@@ -24,9 +24,17 @@ Para abrir un conjunto predefinido en la primera ejecución, prepara un archivo 
 
 Desde `Rust/Next`, ejecuta `./Start-CodexKeep.ps1 -Import <ruta-del-archivo>`. Puedes importar si abriste la aplicación y conservas intacto el espacio vacío inicial. Retirar todos los cuadros de un espacio usado no habilita otra importación. Para volver a abrirlo ejecuta `./Start-CodexKeep.ps1` sin argumentos.
 
+### Adjuntos
+
+Pulsa el clip, arrastra archivos sobre un cuadro o pega una imagen o una selección de archivos en el editor. El menú del cuadro permite quitar cada adjunto por separado. Si dos archivos comparten nombre, revisa su ruta antes de enviar. Puedes enviar solo adjuntos.
+
+- Las imágenes PNG, JPEG, GIF y WebP seleccionadas en disco se entregan a Codex por ruta local. Para otros archivos, CodexKeep añade la ruta al texto del mensaje. El contenido de un documento no se incorpora automáticamente.
+- El borrador conserva referencias a los originales. Si el archivo cambia, Codex puede leer la versión nueva. Si falta, vuelve a seleccionarlo o quítalo. Se admiten archivos locales normales en directorios sin enlaces ni uniones.
+- Al pegar una imagen, CodexKeep convierte el mapa de bits de Windows en PNG. La conversión puede perder transparencia. El archivo local se cifra con DPAPI y se descifra en memoria para enviarlo. La conversión admite hasta 16 777 216 píxeles y hasta 64 MiB de capturas cifradas por mensaje. Se pueden pegar hasta 64 archivos por operación.
+
 ### Envíos
 
-Enter envía texto real y Mayús + Enter inserta una línea. El turno puede consumir cuota y ejecutar herramientas en Codex. Cada cuadro admite un envío pendiente y una instrucción adicional en cola. Mientras se procesa el primero, escribe el segundo y pulsa Enter. Puedes seguir escribiendo otro borrador. Para retirar el segundo antes de su envío usa Recuperar mensaje en cola. La cola de Desktop necesita que la cuenta correspondiente esté activa. En el perfil predeterminado, si el mensaje permanece en cola, CodexKeep intenta abrir el mismo hilo en Desktop. Para perfiles con directorio propio no se abre el enlace global de Windows porque ese enlace no permite seleccionar la cuenta. Abre el hilo desde la sesión correspondiente.
+Enter envía el mensaje y sus adjuntos y Mayús + Enter inserta una línea. El turno puede consumir cuota y ejecutar herramientas en Codex. Cada cuadro admite un envío pendiente y una instrucción adicional en cola. Mientras se procesa el primero, escribe el segundo y pulsa Enter. Puedes seguir escribiendo otro borrador. Para retirar el segundo antes de su envío usa Recuperar mensaje en cola. La cola de Desktop necesita que la cuenta correspondiente esté activa. En el perfil predeterminado, si el mensaje permanece en cola, CodexKeep intenta abrir el mismo hilo en Desktop. Para perfiles con directorio propio no se abre el enlace global de Windows porque ese enlace no permite seleccionar la cuenta. Abre el hilo desde la sesión correspondiente.
 
 ## Orden de los cuadros
 
@@ -56,11 +64,11 @@ En el menú de cada cuadro, **Renombrar** cambia el título solo en CodexKeep. P
 
 El almacenamiento local usa Windows DPAPI para el usuario actual en %LOCALAPPDATA%/CodexKeep/Native. Guarda la configuración, el orden de los cuadros, los retiros recientes, títulos locales, notas privadas, borradores y envíos pendientes. Las claves incluyen usuario de Codex, espacio de trabajo e hilo. Las credenciales y el historial permanecen bajo control de Codex. Los perfiles de la 1.2 y del híbrido permanecen separados. No hay importación automática de esos perfiles.
 
-Los cambios de borrador se guardan cada 300 ms si hay cambios y al cerrar normalmente. Antes de solicitar un envío se confirma el guardado cifrado mediante sustitución atómica. Un fallo de guardado bloquea el envío. Si se desconoce el resultado se conserva el pendiente sin reenvío automático. Se busca el identificador del mensaje en los últimos cuatro turnos. Si Codex lo omite, solo se acepta una coincidencia exacta y única posterior al turno de referencia cuando se confirmó la entrada en la cola. En caso de duda revisa el hilo en Codex. Si queda un envío ambiguo, selecciona Revisar envío. Puedes abrir el hilo en el perfil predeterminado o recuperar el texto en el borrador tras comprobarlo. Recuperar no envía nada. Revisa el texto completo antes de pulsar Enter.
+Los cambios de borrador se guardan cada 300 ms si hay cambios y al cerrar normalmente. Antes de solicitar un envío se confirma el guardado cifrado mediante sustitución atómica. Un fallo de guardado bloquea el envío. Si se desconoce el resultado se conserva el pendiente sin reenvío automático. Se busca el identificador del mensaje en los últimos cuatro turnos. Si Codex lo omite, solo se acepta una coincidencia exacta y única posterior al turno de referencia cuando se confirmó la entrada en la cola. En caso de duda revisa el hilo en Codex. Si queda un envío ambiguo, selecciona Revisar envío. Puedes abrir el hilo en el perfil predeterminado o recuperar el texto y los adjuntos en el borrador tras comprobarlo. Recuperar no envía nada. Revisa el texto completo antes de pulsar Enter.
 
 La instrucción adicional solo se libera si el último turno coincide con el pendiente y está completado. Una interrupción provisional sin fecha de término mantiene la espera. Tras reiniciar, perder conexión o detectar un fallo, la aplicación devuelve la instrucción al borrador por delante del texto que estabas escribiendo. No cambia de cuenta para enviarla.
 
-Faltan la creación de conversaciones, la administración de perfiles desde la interfaz, adjuntos, modo directo, cancelación y bandeja. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
+Quedan pendientes la administración de perfiles desde la interfaz, el modo directo, la cancelación y la bandeja del sistema. La validación con múltiples cuentas reales sigue pendiente. Las vistas de demostración y los modos de lectura no envían mensajes.
 
 La comprobación opcional --check-live requiere dos argumentos adicionales, la ruta absoluta de codex.exe y la de un archivo privado con seis identificadores de hilos de ensayo distintos, uno por línea. Solo realiza una consulta de cuota y lee hasta cuatro turnos recientes por hilo. Ejecuta desde una carpeta de prueba. check.log contiene contadores y estado de la comprobación. No incluir el archivo de identificadores en Git.
 

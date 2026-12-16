@@ -87,8 +87,27 @@ impl Drop for Output {
 }
 
 fn dpapi(bytes: &[u8], encrypt: bool) -> Result<Output> {
+    protect(bytes, encrypt, b"CodexKeep/workspace/v1")
+}
+
+pub(crate) fn image<T>(
+    id: &str,
+    bytes: &[u8],
+    encrypt: bool,
+    consume: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<T> {
+    let blob = protect(
+        bytes,
+        encrypt,
+        format!("CodexKeep/paste/v1/{id}").as_bytes(),
+    )
+    .map_err(|_| "No se pudo proteger o abrir la captura")?;
+    consume(blob.bytes())
+}
+
+fn protect(bytes: &[u8], encrypt: bool, context: &[u8]) -> Result<Output> {
     let input = Blob::from_bytes(bytes)?;
-    let entropy = Blob::from_bytes(b"CodexKeep/workspace/v1")?;
+    let entropy = Blob::from_bytes(context)?;
     let mut out = Blob {
         size: 0,
         data: null_mut(),

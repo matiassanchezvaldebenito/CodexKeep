@@ -51,7 +51,7 @@ pub(crate) fn safe_name(name: &str) -> bool {
 
 // Check each ancestor before traversing it. In particular do not canonicalize
 // an unchecked path: that can follow a local junction onto a network share.
-fn local_dir(path: &Path) -> Option<PathBuf> {
+pub(crate) fn local_dir(path: &Path) -> Option<PathBuf> {
     let mut parts = path.components();
     let Component::Prefix(prefix) = parts.next()? else {
         return None;

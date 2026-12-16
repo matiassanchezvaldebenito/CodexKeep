@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod attachments;
 mod branches;
 mod catalog;
+mod clipboard_files;
 mod create;
 mod desk;
 mod details;

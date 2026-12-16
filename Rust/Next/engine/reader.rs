@@ -131,7 +131,10 @@ impl Reader {
     }
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.id += 1;
-        self.write(json!({"id":self.id,"method":method,"params":params}))?;
+        // Move potentially large inline images into the request without cloning them.
+        let mut envelope = json!({"id":self.id,"method":method});
+        envelope["params"] = params;
+        self.write(envelope)?;
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let mut v = self
@@ -189,6 +192,17 @@ impl Reader {
         self.call("thread/read", json!({"threadId":id,"includeTurns":false}))
             .is_ok_and(|v| v["thread"]["id"] == id)
     }
+    pub fn latest_completed(&mut self, thread: &str, expected: &str) -> bool {
+        self.call(
+            "thread/turns/list",
+            json!({"threadId":thread,"limit":1,"sortDirection":"desc","itemsView":"full"}),
+        )
+        .is_ok_and(|v| same_completed_turn(&v, expected))
+    }
+    pub fn queue_empty(&mut self, thread: &str) -> bool {
+        self.call("thread/queue/list", json!({"threadId":thread}))
+            .is_ok_and(|v| queue_cleared(&v))
+    }
     pub fn still_queued(&mut self, thread: &str, client: &str) -> bool {
         self.call("thread/queue/list", json!({"threadId":thread}))
             .is_ok_and(|v| {
@@ -219,6 +233,35 @@ impl Reader {
         history(&v)
     }
 }
+fn same_completed_turn(v: &Value, expected: &str) -> bool {
+    let turn = &v["data"][0];
+    !expected.is_empty() && turn["id"] == expected && turn["status"] == "completed"
+}
+
+#[test]
+fn intervening_desktop_turn_blocks_promotion() {
+    let v = json!({"data":[{"id":"new","status":"completed"}]});
+    assert!(same_completed_turn(&v, "new"));
+    assert!(!same_completed_turn(&v, "old"));
+    assert!(!same_completed_turn(
+        &json!({"data":[{"id":"old","status":"inProgress"}]}),
+        "old"
+    ));
+    assert!(!same_completed_turn(&json!({"data":[]}), "old"));
+}
+
+fn queue_cleared(v: &Value) -> bool {
+    v["data"].as_array().is_some_and(Vec::is_empty) && v["nextCursor"].is_null()
+}
+
+#[test]
+fn promotion_requires_a_confirmed_empty_desktop_queue() {
+    assert!(queue_cleared(&json!({"data":[]})));
+    assert!(!queue_cleared(&json!({"data":[{"id":"other"}]})));
+    assert!(!queue_cleared(&json!({"data":[],"nextCursor":"next"})));
+    assert!(!queue_cleared(&json!({"error":"offline"})));
+}
+
 fn response_error(method: &str, error: &Value) -> Result<Value> {
     if method == "thread/turns/list"
         && error["message"]

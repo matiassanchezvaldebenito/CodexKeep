@@ -23,6 +23,10 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
             action,
             "closing"
                 | "draft"
+                | "attach"
+                | "drop"
+                | "paste"
+                | "removeFile"
                 | "send"
                 | "queue"
                 | "cancelNext"
@@ -125,8 +129,33 @@ pub fn open(args: &[String]) -> Result<(PathBuf, Vec<Profile>, Desk)> {
     })?;
     Ok((args[1].clone().into(), profiles, d))
 }
+fn file_paths(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+fn merge_paths(mut first: Vec<String>, second: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    first.extend_from_slice(second);
+    first.retain(|path| seen.insert(path.replace('/', "\\").to_lowercase()));
+    first
+}
+// Recovery must keep even missing files.
+// Revalidate before dispatch and let the user remove individual files.
+fn restore_files(item: &mut Value, files: Vec<String>) {
+    if !files.is_empty() {
+        item["files"] = json!(merge_paths(files, &file_paths(&item["files"])));
+    }
+}
 // Preserve both texts, including whitespace or an intentional repeated prompt.
 fn prepend_draft(item: &mut Value, text: &str) {
+    if text.is_empty() {
+        return;
+    }
     let draft = item["draft"].as_str().unwrap_or_default();
     item["draft"] = if draft.is_empty() {
         json!(text)
@@ -137,8 +166,17 @@ fn prepend_draft(item: &mut Value, text: &str) {
 fn restore_queue(item: &mut Value) {
     if let Some(text) = item["queued"].as_str().map(str::to_owned) {
         prepend_draft(item, &text);
+        let files = file_paths(&item["queuedFiles"]);
+        restore_files(item, files);
+        item["queuedFiles"] = Value::Null;
         item["queued"] = Value::Null;
     }
+}
+fn restore_pending(item: &mut Value) {
+    restore_queue(item);
+    let pending = item["pending"].take();
+    prepend_draft(item, pending["text"].as_str().unwrap_or_default());
+    restore_files(item, file_paths(&pending["files"]));
 }
 fn display_order(data: &Value, count: usize) -> Result<Vec<usize>> {
     let Some(saved) = data.get("order") else {
@@ -429,6 +467,26 @@ impl Desk {
         let hidden = removals(&data, &order, &routes)?;
         let mut recovered = false;
         for item in data["state"].as_object_mut().unwrap().values_mut() {
+            for paths in [
+                &item["files"],
+                &item["queuedFiles"],
+                &item["pending"]["files"],
+            ] {
+                if !paths.is_null()
+                    && !paths
+                        .as_array()
+                        .is_some_and(|a| a.iter().all(Value::is_string))
+                {
+                    return Err("Adjuntos cifrados no válidos");
+                }
+            }
+            if item["queued"].is_null()
+                && item["queuedFiles"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+            {
+                return Err("Adjuntos sin cola");
+            }
             if !item["queued"].is_null() {
                 if !item["queued"].is_string() {
                     return Err("Cola cifrada no válida");
@@ -603,6 +661,41 @@ impl Desk {
         }
         Ok(())
     }
+    pub fn files(&self, slot: usize) -> Vec<String> {
+        if !self.enabled(slot) {
+            return Vec::new();
+        }
+        file_paths(&self.data["state"][self.key(slot)]["files"])
+    }
+    pub fn attach(&mut self, slot: usize, paths: &[String]) -> Result<()> {
+        if !self.enabled(slot) {
+            return Err("cuenta sin verificar");
+        }
+        let current = self.files(slot);
+        let next = merge_paths(current.clone(), paths);
+        crate::attachments::validate(&next)?;
+        if next == current {
+            return Ok(());
+        }
+        let key = self.key(slot);
+        let mut item = self.data["state"][&key].clone();
+        item["files"] = json!(next);
+        self.commit(&key, item)
+    }
+    pub fn remove_file(&mut self, slot: usize, index: usize) -> Result<()> {
+        if !self.enabled(slot) {
+            return Err("cuenta sin verificar");
+        }
+        let mut next = self.files(slot);
+        if index >= next.len() {
+            return Err("Adjunto no disponible");
+        }
+        next.remove(index);
+        let key = self.key(slot);
+        let mut item = self.data["state"][&key].clone();
+        item["files"] = json!(next);
+        self.commit(&key, item)
+    }
     pub fn uncertain(&self, slot: usize) -> bool {
         self.enabled(slot) && self.data["state"][self.key(slot)]["pending"]["hold"] == true
     }
@@ -615,14 +708,18 @@ impl Desk {
         }
         let key = self.key(slot);
         let mut item = self.data["state"][&key].clone();
+        let files = file_paths(&item["files"]);
         if !item["pending"].is_object()
             || item["pending"]["hold"] == true
             || !item["queued"].is_null()
-            || text.trim().is_empty()
-            || item["draft"].as_str() != Some(text)
+            || (text.trim().is_empty() && files.is_empty())
+            || item["draft"].as_str().unwrap_or_default() != text
         {
             return Err("Cola no disponible o borrador distinto");
         }
+        crate::attachments::validate(&files)?;
+        item["queuedFiles"] = json!(files);
+        item["files"] = Value::Null;
         item["queued"] = json!(text);
         item["draft"] = json!("");
         self.commit(&key, item)
@@ -633,13 +730,10 @@ impl Desk {
         }
         let key = self.key(slot);
         let mut item = self.data["state"][&key].clone();
-        let text = item["pending"]["text"]
-            .as_str()
-            .ok_or("Pendiente sin texto")?
-            .to_owned();
-        restore_queue(&mut item);
-        prepend_draft(&mut item, &text);
-        item["pending"] = Value::Null;
+        if !item["pending"]["text"].is_string() {
+            return Err("Pendiente sin texto");
+        }
+        restore_pending(&mut item);
         self.commit(&key, item)
     }
     pub fn recover_queue(&mut self, slot: usize) -> Result<()> {
@@ -671,21 +765,54 @@ impl Desk {
             return Err("envío pendiente");
         }
         let text = match editor {
-            Some(t) if item["queued"].is_null() && item["draft"].as_str() == Some(t) => t,
+            Some(t)
+                if item["queued"].is_null() && item["draft"].as_str().unwrap_or_default() == t =>
+            {
+                t
+            }
             None => item["queued"].as_str().ok_or("cola vacía")?,
             _ => return Err("cola ocupada o borrador distinto"),
         };
-        let p = outbox::pending(text, self.recent[i].get(&id).ok_or("sin historial")?)?;
+        let source = if editor.is_some() {
+            "files"
+        } else {
+            "queuedFiles"
+        };
+        let files = file_paths(&item[source]);
+        if let Err(e) = crate::attachments::validate(&files) {
+            if editor.is_none() {
+                self.recover_queue(slot)?;
+            }
+            return Err(e);
+        }
+        let p = outbox::pending_with_files(
+            text,
+            &files,
+            self.recent[i].get(&id).ok_or("sin historial")?,
+        )?;
         let profile = &self.data["profiles"][i];
         let request = Request {
+            follow_up_to: if editor.is_none() {
+                Some(
+                    p["after"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or("No se confirmó el turno anterior")?
+                        .into(),
+                )
+            } else {
+                None
+            },
             owner: (
                 profile["userId"].as_str().unwrap().into(),
                 profile["chatgptAccountId"].as_str().unwrap().into(),
             ),
             thread: id,
             text: text.into(),
+            files,
             client: p["client"].as_str().unwrap().into(),
         };
+        item[source] = Value::Null;
         item["pending"] = p;
         if editor.is_some() {
             item["draft"] = json!("");
@@ -715,13 +842,7 @@ impl Desk {
                 restore_queue(item);
             }
             State::WrongOwner | State::NotSent => {
-                restore_queue(item);
-                let previous = item["pending"]["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                prepend_draft(item, &previous);
-                item["pending"] = Value::Null;
+                restore_pending(item);
                 if status == State::WrongOwner {
                     self.active[i] = false
                 }
@@ -762,7 +883,14 @@ impl Desk {
                 continue;
             };
             let result = outbox::receipt(pending, turns);
-            if result != outbox::Receipt::Waiting {
+            if result == outbox::Receipt::Review {
+                if pending["hold"] != true {
+                    let item = &mut self.data["state"][&key];
+                    item["pending"]["hold"] = json!(true);
+                    restore_queue(item);
+                    self.dirty = true;
+                }
+            } else if result != outbox::Receipt::Waiting {
                 let item = &mut self.data["state"][&key];
                 if result == outbox::Receipt::Recover {
                     restore_queue(item)
@@ -1062,6 +1190,126 @@ mod tests {
         assert_eq!(d.fields(d.slot_at(0).unwrap(), false).0, "saved");
         cleanup(root, d);
     }
+    fn attachment_fixture(name: &str) -> (PathBuf, Desk, [String; 3]) {
+        let (root, mut d) = empty_fixture(name);
+        d.observe(0, Some(recent()));
+        d.add_thread(0, ID, "thread", "dir").unwrap();
+        d.observe(0, Some(recent()));
+        let files = ["private-first.txt", "second.txt", "third.txt"].map(|name| {
+            let path = root.join(name);
+            fs::write(&path, b"fixture").unwrap();
+            path.to_str().unwrap().to_owned()
+        });
+        (root, d, files)
+    }
+    fn cleanup_attachments(root: PathBuf, d: Desk, files: [String; 3]) {
+        for file in files {
+            if Path::new(&file).exists() {
+                fs::remove_file(file).unwrap();
+            }
+        }
+        cleanup(root, d)
+    }
+    #[test]
+    fn attachment_only_queued_separately_and_returned_on_failure() {
+        let (root, mut d, files) = attachment_fixture("files-only");
+        assert!(d.prepare(0, "").is_err());
+        d.attach(0, &files[..1]).unwrap();
+        d.attach(0, &files[..1]).unwrap();
+        assert_eq!(d.files(0), files[..1]);
+        let first = d.prepare(0, "").unwrap();
+        assert_eq!(first.files, files[..1]);
+        assert!(d.files(0).is_empty());
+        d.attach(0, &files[1..2]).unwrap();
+        d.queue(0, "").unwrap();
+        assert!(d.files(0).is_empty());
+        d.draft(0, "parallel".into());
+        d.attach(0, &files[2..]).unwrap();
+        delivered(&mut d, &first);
+        let second = d.prepare_queued(0).unwrap();
+        assert_eq!(second.files, files[1..2]);
+        assert_eq!(d.files(0), files[2..]);
+        d.response(0, ID, &second.client, State::NotSent);
+        assert_eq!(d.files(0), files[1..]);
+        assert_eq!(d.fields(0, false).0, "parallel");
+        assert!(d.remove_file(0, 2).is_err());
+        d.remove_file(0, 0).unwrap();
+        assert_eq!(d.files(0), files[2..]);
+        cleanup_attachments(root, d, files)
+    }
+    #[test]
+    fn attachments_recovered_once_after_restart_or_wrong_account() {
+        for restart in [true, false] {
+            let (root, mut d, files) = attachment_fixture("files-recover");
+            d.attach(0, &files[..2]).unwrap();
+            let req = d.prepare(0, "").unwrap();
+            d.attach(0, &files[1..]).unwrap();
+            d.queue(0, "").unwrap();
+            d.attach(0, &files[2..]).unwrap();
+            let raw = fs::read(root.join("workspace.dpapi")).unwrap();
+            assert!(!raw.windows(13).any(|b| b == b"private-first"));
+            if restart {
+                drop(d);
+                d = Desk::load(&root, None).unwrap().1;
+            } else {
+                d.response(0, ID, &req.client, State::WrongOwner);
+            }
+            assert!(d.files(0).is_empty());
+            assert!(d.remove_file(0, 0).is_err());
+            assert!(d.attach(0, &files).is_err());
+            d.observe(0, Some(recent()));
+            assert!(!d.queued(0));
+            if restart {
+                assert_eq!(d.files(0), files[1..]);
+                assert!(d.prepare(0, "").is_err());
+                d.recover_pending(0).unwrap();
+            }
+            assert_eq!(d.files(0), files);
+            assert!(d.recover_pending(0).is_err());
+            cleanup_attachments(root, d, files)
+        }
+    }
+    #[test]
+    fn ambiguous_delivery_returns_queued_attachments_for_review() {
+        let (root, mut d, files) = attachment_fixture("files-review");
+        d.attach(0, &files[..1]).unwrap();
+        let req = d.prepare(0, "").unwrap();
+        d.response(0, ID, &req.client, State::Accepted);
+        d.attach(0, &files[1..2]).unwrap();
+        d.queue(0, "").unwrap();
+        let rows = outbox::turns(
+            &json!({"data":[{"id":"new","status":"completed","items":[{"type":"userMessage","content":[{"type":"image"}]}]}]}),
+        );
+        d.observe(0, Some(History::from([(ID.into(), rows)])));
+        assert!(d.uncertain(0));
+        assert!(d.prepare_queued(0).is_err());
+        assert_eq!(d.files(0), files[1..2]);
+        d.recover_pending(0).unwrap();
+        assert_eq!(d.files(0), files[..2]);
+        cleanup_attachments(root, d, files)
+    }
+    #[test]
+    fn missing_attachment_blocks_dispatch_and_remains_removable() {
+        let (root, mut d, files) = attachment_fixture("files-missing");
+        d.attach(0, &files[..1]).unwrap();
+        let req = d.prepare(0, "").unwrap();
+        d.attach(0, &files[1..2]).unwrap();
+        d.queue(0, "").unwrap();
+        fs::remove_file(&files[1]).unwrap();
+        delivered(&mut d, &req);
+        assert!(d.prepare_queued(0).is_err());
+        assert!(!d.queued(0));
+        assert_eq!(d.files(0), files[1..2]);
+        assert!(d.prepare(0, "").is_err());
+        d.remove_file(0, 0).unwrap();
+        assert!(d.attach(0, &files).is_err());
+        assert!(d.files(0).is_empty());
+        d.attach(0, &files[..1]).unwrap();
+        fs::write(root.join("workspace.dpapi"), b"corrupt").unwrap();
+        assert!(d.prepare(0, "").is_err());
+        assert_eq!(d.files(0), files[..1]);
+        cleanup_attachments(root, d, files)
+    }
     #[test]
     fn interrupted_snapshot_does_not_release_queue() {
         let (root, mut d, req) = queued_fixture("partial");
@@ -1086,6 +1334,8 @@ mod tests {
         let next = d.prepare_queued(0).unwrap();
         assert_eq!(next.text, "second");
         assert_eq!(next.owner, req.owner);
+        assert!(req.follow_up_to.is_none());
+        assert_eq!(next.follow_up_to.as_deref(), Some("turn"));
         assert_ne!(next.client, req.client);
         assert!(d.prepare_queued(0).is_err());
         drop(d);
