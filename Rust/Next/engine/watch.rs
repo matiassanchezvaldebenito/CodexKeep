@@ -63,6 +63,7 @@ fn spawn(
         let mut windows = crate::reader::Windows::default();
         let mut failures = 0u32;
         let mut injected = false;
+        let mut identity_epoch = 0u64;
         loop {
             let result = (|| {
                 if rpc.is_none() {
@@ -108,6 +109,9 @@ fn spawn(
                     }
                 }
             };
+            if matches!(event, Update::Locked) {
+                identity_epoch += 1;
+            }
             if check || monitor || !matches!(event, Update::Unchanged) {
                 if tx.send((index, event)).is_err()
                     || unsafe { PostMessageW(hwnd, UPDATE, 0, 0) } == 0
@@ -126,6 +130,9 @@ fn spawn(
                         .as_mut()
                         .map_or(State::NotSent, |r| req.submit(&profile, r));
                     previous = None;
+                    if matches!(state, State::WrongOwner) {
+                        identity_epoch += 1;
+                    }
                     if tx
                         .send((index, Update::Sent(req.thread, req.client, state)))
                         .is_err()
@@ -141,6 +148,27 @@ fn spawn(
                         })
                     });
                     if tx.send((index, Update::Matches(ticket, result))).is_err()
+                        || unsafe { PostMessageW(hwnd, UPDATE, 0, 0) } == 0
+                    {
+                        break;
+                    }
+                }
+                Ok(Command::Create(ticket, observed_epoch, folder)) if writable => {
+                    // A nested Windows dialog can delay the UI's lock event.
+                    // The pending lock closes that picker even after a reconnect.
+                    if observed_epoch != identity_epoch {
+                        continue;
+                    }
+                    let result = rpc
+                        .as_mut()
+                        .ok_or("Cuenta no disponible")
+                        .and_then(|r| crate::create::create(r, &profile, &folder));
+                    if result.is_err() {
+                        // Drop a potentially subscribed writer. Never replay thread/start.
+                        rpc = None;
+                        previous = None;
+                    }
+                    if tx.send((index, Update::Selected(ticket, result))).is_err()
                         || unsafe { PostMessageW(hwnd, UPDATE, 0, 0) } == 0
                     {
                         break;
@@ -380,6 +408,22 @@ fn apply_layout(
     }
     Ok(())
 }
+fn poll_after_dispatch(hwnd: H, msg: &Msg) -> bool {
+    msg.0 == hwnd && msg.1 == 0x113 && msg.2 == 71
+}
+
+#[test]
+fn only_the_draft_timer_recovers_missed_notifications() {
+    let mut msg = Msg::default();
+    msg.0 = 123;
+    msg.1 = 0x113;
+    msg.2 = 71;
+    assert!(poll_after_dispatch(123, &msg));
+    assert!(!poll_after_dispatch(124, &msg));
+    msg.2 = 1;
+    assert!(!poll_after_dispatch(123, &msg));
+}
+
 unsafe fn pump(
     hwnd: H,
     panels: &mut [Panel],
@@ -397,6 +441,7 @@ unsafe fn pump(
     // A delayed result from a closed window must never satisfy a new request.
     let mut ticket = 0u64;
     let mut picker_owner = 0;
+    let mut identity_epochs = vec![0u64; workers.len()];
     while GetMessageW(&mut msg, 0, 0, 0) > 0 {
         if msg.0 != hwnd || msg.1 != UPDATE {
             if let Some(window) = picker.as_mut() {
@@ -416,6 +461,19 @@ unsafe fn pump(
                                 .is_err()
                         }) {
                             window.error("No se pudo consultar la cuenta");
+                        }
+                        continue;
+                    }
+                    picker::Action::Create(owner, folder) => {
+                        ticket += 1;
+                        if owner != picker_owner
+                            || workers.get(owner).is_none_or(|w| {
+                                w.commands
+                                    .send(Command::Create(ticket, identity_epochs[owner], folder))
+                                    .is_err()
+                            })
+                        {
+                            window.error("Comprueba la cuenta seleccionada");
                         }
                         continue;
                     }
@@ -580,7 +638,11 @@ unsafe fn pump(
                     paint(hwnd, panels, Some(d))?
                 }
             }
-            continue;
+            // A nested Shell or MessageBox loop may have dispatched UPDATE
+            // before this pump saw it. Reuse the draft timer to catch up.
+            if !poll_after_dispatch(hwnd, &msg) {
+                continue;
+            }
         }
         let Ok((i, update)) = rx.try_recv() else {
             continue;
@@ -665,6 +727,7 @@ unsafe fn pump(
                 &update,
                 Update::Locked | Update::Sent(_, _, State::WrongOwner)
             ) {
+                identity_epochs[i] += 1;
                 if editor.as_ref().is_some_and(|e| d.routes[e.slot].0 == i) {
                     editor = None;
                 }

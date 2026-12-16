@@ -12,6 +12,12 @@ Desde `Rust/Next`, ejecuta `./Start-CodexKeep.ps1` con la sesión de Codex abier
 
 Se muestra una primera página de conversaciones recientes. Cada búsqueda consulta hasta ocho páginas de hilos entre todos los proyectos y devuelve hasta 60 coincidencias. Al cerrar el selector se deja terminar la consulta en curso y se omiten las páginas restantes. Al seleccionar un resultado, comprueba su carpeta antes de añadirlo. Espera a que se cargue el historial para enviar el primer mensaje. La búsqueda por proyecto depende de que el servidor local admita el catálogo de proyectos. Si la cuenta cambia o el hilo no se puede verificar, la aplicación no incorpora la selección.
 
+### Crear un chat en una carpeta
+
+En **Añadir chat**, comprueba la cuenta y pulsa **Nuevo chat en carpeta…**. Elige una carpeta existente. Al confirmar la carpeta se crea una conversación persistente en Codex con un título basado en el nombre de esa carpeta. Cancelar el selector de Windows deja el espacio intacto. La creación no envía mensajes.
+
+Si se interrumpe la operación, busca primero el chat por carpeta en Codex. Puede haberse creado aunque CodexKeep no haya podido incorporarlo. La aplicación no repite la creación automáticamente.
+
 ### Importación inicial opcional
 
 Para abrir un conjunto predefinido en la primera ejecución, prepara un archivo JSON privado fuera del repositorio con un arreglo de uno a seis identificadores de hilos dedicados a ensayos. Para varias cuentas, usa en su lugar el arreglo de perfiles descrito al final. El archivo no debe contener contraseñas ni tokens. La importación verifica la identidad y la existencia de los hilos. Los identificadores del archivo de entrada siguen siendo privados y la aplicación no modifica ese archivo.

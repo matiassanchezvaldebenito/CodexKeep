@@ -16,6 +16,8 @@ La [cuota disponible](../Rust/Next/engine/limits.rs) pertenece a la cuenta. Con 
 
 El [selector Win32](../Rust/Next/engine/picker.rs) consulta el [catálogo de Codex](../Rust/Next/engine/catalog.rs) desde el trabajador de la cuenta elegida. Cada consulta lleva un número de solicitud para descartar respuestas de ventanas anteriores. El selector invalida los resultados al editar el texto o cambiar de perfil. Al elegir un hilo se vuelve a leer su identificador y se comprueba la identidad antes y después de la consulta.
 
+La [creación de chats](../Rust/Next/engine/create.rs) usa el perfil seleccionado y la carpeta elegida en el [diálogo de Windows](../Rust/Next/engine/folder.rs). Tras verificar la identidad, solicita un hilo persistente y comprueba que esté vacío, corresponda a la carpeta y tenga un identificador válido distinto de los del perfil. Asigna un título para que Codex lo conserve antes del primer turno. Después libera la suscripción, comprueba que el proceso ya no tenga cargado el hilo y vuelve a leerlo. Solo incorpora el cuadro si coinciden identidad, identificador, carpeta y título. Un fallo interrumpe la operación sin repetir las escrituras.
+
 El cambio de cuadros se guarda antes de actualizar los lectores. Se conserva la asociación por cuenta e hilo al incorporar conversaciones a un perfil anterior en la lista. Los resultados de una lectura con la lista antigua de hilos se descartan. La aplicación conserva hasta 20 retiros para deshacer. Si un retiro sale de esa lista, su borrador y su nota siguen disponibles al volver a seleccionar el hilo.
 
 ## Orden y destino de los mensajes

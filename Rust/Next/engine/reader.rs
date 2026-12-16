@@ -178,6 +178,13 @@ impl Reader {
             _ => Err("consulta no permitida"),
         }
     }
+    pub(crate) fn creation_call(&mut self, method: &str, params: Value) -> Result<Value> {
+        match method {
+            "thread/start" | "thread/name/set" | "thread/unsubscribe" | "thread/loaded/list"
+            | "thread/read" => self.call(method, params),
+            _ => Err("operación de creación no permitida"),
+        }
+    }
     pub fn same_thread(&mut self, id: &str) -> bool {
         self.call("thread/read", json!({"threadId":id,"includeTurns":false}))
             .is_ok_and(|v| v["thread"]["id"] == id)

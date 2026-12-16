@@ -20,7 +20,7 @@ La primera compilación puede descargar dependencias. El script ejecuta las prue
 
 ## Trabajar con conversaciones reales
 
-Con una sesión de Codex abierta, ejecuta `./Start-CodexKeep.ps1` desde `Rust/Next` y pulsa **Añadir chat**. Busca una conversación por título, proyecto o ruta de carpeta. Consulta la [guía del modo interactivo](Rust/Next/engine/README.md#espacio-de-trabajo-con-envíos-reales) y empieza con hilos de ensayo. **Enter envía un mensaje real** que puede consumir cuota y ejecutar herramientas.
+Con una sesión de Codex abierta, ejecuta `./Start-CodexKeep.ps1` desde `Rust/Next` y pulsa **Añadir chat**. Busca una conversación por título, proyecto o ruta de carpeta. Para iniciar otra, elige **Nuevo chat en carpeta…** y confirma una carpeta existente. Consulta la [guía del modo interactivo](Rust/Next/engine/README.md#espacio-de-trabajo-con-envíos-reales) y empieza con hilos de ensayo. **Enter envía un mensaje real** que puede consumir cuota y ejecutar herramientas.
 
 - **Continuidad.** Cada cuadro corresponde a un hilo de Codex. La aplicación vuelve a leer las conversaciones al recuperar la conexión y verifica la identidad de la cuenta antes de mostrar datos nuevos.
 - **Entrega.** El cliente guarda el pendiente cifrado antes de solicitar el envío. Si no puede confirmar el resultado, conserva el mensaje para revisión. Una desconexión no genera un reenvío automático.
@@ -35,4 +35,4 @@ Con una sesión de Codex abierta, ejecuta `./Start-CodexKeep.ps1` desde `Rust/Ne
 | [Híbrido](Rust/Next/Host) | Comparar la interfaz Win32 con el motor anterior | Windows y .NET 8 |
 | [Codex Matrix 1.2](CodexMatrix-1.2) | Referencia funcional previa a la migración | Windows y .NET 8 con WPF |
 
-Quedan pendientes la creación de chats, la administración de cuentas desde la ventana, los adjuntos, la cancelación de turnos y la bandeja del sistema. La [matriz de validación](docs/validacion.md) separa las pruebas de cada implementación y las comprobaciones que aún requieren una sesión real.
+Quedan pendientes la administración de cuentas desde la ventana, los adjuntos, la cancelación de turnos y la bandeja del sistema. La [matriz de validación](docs/validacion.md) separa las pruebas de cada implementación y las comprobaciones que aún requieren una sesión real.

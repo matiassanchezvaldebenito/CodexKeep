@@ -5,6 +5,7 @@ const QUERY: i32 = 1001;
 const STATUS: i32 = 1002;
 const ACCOUNT: i32 = 1003;
 const LIST: i32 = 1004;
+const CREATE: i32 = 1005;
 const ADD: H = 1;
 const CANCEL: H = 2;
 const SEARCH: H = 3;
@@ -43,6 +44,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 unsafe fn clear(h: H) {
     EnableWindow(GetDlgItem(h, ADD as i32), 0);
+    EnableWindow(GetDlgItem(h, CREATE), 0);
     SendMessageW(GetDlgItem(h, LIST), LB_RESETCONTENT, 0, 0);
     SetWindowTextW(GetDlgItem(h, STATUS), wide("Buscando…").as_ptr());
 }
@@ -71,6 +73,7 @@ unsafe extern "system" fn dialog(h: H, msg: u32, w: H, _: H) -> H {
             }
             (LIST, 2) | (1, 0) => ADD,
             (2, 0) => CANCEL,
+            (CREATE, 0) => CREATE as H,
             _ => return 0,
         },
         _ => return 0,
@@ -87,6 +90,7 @@ pub enum Action {
     Close,
     Search(usize, String),
     Select(usize, String),
+    Create(usize, std::path::PathBuf),
 }
 
 pub struct Picker {
@@ -95,6 +99,7 @@ pub struct Picker {
     request: (usize, String),
     loading: bool,
     selecting: bool,
+    creating: bool,
     items: Vec<Chat>,
     lifetime: std::sync::Arc<()>,
 }
@@ -118,6 +123,7 @@ impl Picker {
             request: (0, String::new()),
             loading: true,
             selecting: false,
+            creating: false,
             items: Vec::new(),
             lifetime: Default::default(),
         };
@@ -165,6 +171,10 @@ impl Picker {
                 Action::Pass
             };
         }
+        if self.creating {
+            // thread/start cannot be recalled once dispatched.
+            return Action::Handled;
+        }
         if msg.2 == CANCEL {
             return Action::Close;
         }
@@ -182,6 +192,13 @@ impl Picker {
             self.loading = true;
             return Action::Search(query.0, query.1);
         }
+        if msg.2 == CREATE as H {
+            if query != self.request {
+                PostMessageW(self.handle, EVENT, SEARCH, 0);
+                return Action::Handled;
+            }
+            return self.begin_create(query.0, crate::folder::choose(self.handle));
+        }
         if matches!(msg.2, ADD | PREVIEW) && query == self.request {
             let index = SendMessageW(GetDlgItem(self.handle, LIST), LB_GETCURSEL, 0, 0);
             if let Some(chat) = self.items.get(index as usize) {
@@ -190,7 +207,7 @@ impl Picker {
                     return Action::Handled;
                 }
                 self.selecting = true;
-                for control in [QUERY, ACCOUNT, LIST, ADD as i32] {
+                for control in [QUERY, ACCOUNT, LIST, ADD as i32, CREATE] {
                     EnableWindow(GetDlgItem(self.handle, control), 0);
                 }
                 SetWindowTextW(
@@ -201,6 +218,31 @@ impl Picker {
             }
         }
         Action::Handled
+    }
+
+    unsafe fn begin_create(
+        &mut self,
+        account: usize,
+        result: crate::reader::Result<Option<std::path::PathBuf>>,
+    ) -> Action {
+        match result {
+            Ok(Some(path)) => {
+                self.creating = true;
+                for control in [QUERY, ACCOUNT, LIST, ADD as i32, CANCEL as i32, CREATE] {
+                    EnableWindow(GetDlgItem(self.handle, control), 0);
+                }
+                SetWindowTextW(
+                    GetDlgItem(self.handle, STATUS),
+                    wide("Creando chat en Codex…").as_ptr(),
+                );
+                Action::Create(account, path)
+            }
+            Ok(None) => Action::Handled,
+            Err(e) => {
+                self.error(e);
+                Action::Handled
+            }
+        }
     }
 
     // Serialize requests. If the input changed while waiting, discard this reply
@@ -233,6 +275,7 @@ impl Picker {
             }
             self.items.push(chat);
         }
+        EnableWindow(GetDlgItem(self.handle, CREATE), 1);
         let label = if self.items.is_empty() {
             "Sin resultados.".to_owned()
         } else {
@@ -248,11 +291,25 @@ impl Picker {
         if self.loading && !self.finish() {
             return;
         }
-        if self.selecting {
+        EnableWindow(GetDlgItem(self.handle, CREATE), 1);
+        let notice;
+        let text = if self.creating {
+            notice = format!("{text}. Antes de repetir, comprueba si el chat ya aparece en Codex.");
+            notice.as_str()
+        } else {
+            text
+        };
+        if self.selecting || self.creating {
             self.selecting = false;
-            for control in [QUERY, ACCOUNT, LIST, ADD as i32] {
+            self.creating = false;
+            for control in [QUERY, ACCOUNT, LIST, CANCEL as i32, CREATE] {
                 EnableWindow(GetDlgItem(self.handle, control), 1);
             }
+            let selection = SendMessageW(GetDlgItem(self.handle, LIST), LB_GETCURSEL, 0, 0);
+            EnableWindow(
+                GetDlgItem(self.handle, ADD as i32),
+                i32::from(selection >= 0),
+            );
         }
         SetWindowTextW(GetDlgItem(self.handle, STATUS), wide(text).as_ptr());
     }
@@ -312,6 +369,29 @@ mod tests {
             assert_eq!(next(&mut picker), Action::Handled);
             picker.error("Error de prueba");
             SendMessageW(GetDlgItem(h, CANCEL as i32), 0xf5, 0, 0);
+            assert_eq!(next(&mut picker), Action::Close);
+        }
+    }
+
+    #[test]
+    fn cancelled_directory_is_inert_and_creation_cannot_be_dispatched_twice() {
+        unsafe {
+            let mut picker = Picker::create(0, 2).unwrap();
+            picker.results(0, Vec::new());
+            assert_eq!(picker.begin_create(0, Ok(None)), Action::Handled);
+            assert!(!picker.creating);
+            let path = std::path::PathBuf::from(r"C:\Prueba");
+            assert_eq!(
+                picker.begin_create(0, Ok(Some(path.clone()))),
+                Action::Create(0, path)
+            );
+            for command in [CREATE as H, CANCEL] {
+                PostMessageW(picker.handle, EVENT, command, 0);
+                assert_eq!(next(&mut picker), Action::Handled);
+            }
+            picker.error("Prueba");
+            assert!(!picker.creating);
+            PostMessageW(picker.handle, EVENT, CANCEL, 0);
             assert_eq!(next(&mut picker), Action::Close);
         }
     }

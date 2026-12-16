@@ -14,6 +14,8 @@ Los perfiles personalizados requieren directorios separados. CodexKeep asigna `C
 
 En el modo `--keep`, pulsar Enter puede consumir cuota y ejecutar herramientas con los permisos de Codex. Verifica el hilo, la cuenta y el proyecto. Para explorar la interfaz sin envíos usa `--demo` o `--demo-multi`.
 
+Al confirmar una carpeta se solicita a Codex un chat persistente asociado a esa ruta. El título inicial incluye el nombre de la carpeta y es visible en Codex. Si la operación falla después de crear el chat, búscalo antes de repetir la acción.
+
 Ante un envío incierto, revisa el historial y la cola en la sesión correspondiente de Codex antes de recuperar el borrador. El cliente consulta una ventana limitada de turnos y puede carecer de evidencia suficiente para confirmar una entrega. Recuperar el texto no cancela una solicitud ya aceptada por Codex. Volver a enviarlo podría duplicarla.
 
 Si el archivo cifrado resulta ilegible, conserva el original. El motor bloquea la escritura para evitar reemplazarlo o reactivar un borrador anterior. Comprueba los últimos turnos en Codex antes de intentar una recuperación.

@@ -131,6 +131,7 @@ pub enum Command {
     SetThreads(Vec<String>, std::collections::HashSet<String>),
     Search(u64, String, std::sync::Weak<()>),
     Select(u64, String),
+    Create(u64, u64, std::path::PathBuf),
     Stop,
 }
 #[derive(Clone, Copy, PartialEq)]
