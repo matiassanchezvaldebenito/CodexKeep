@@ -20,7 +20,7 @@ La primera compilación puede descargar dependencias. El script ejecuta las prue
 
 ## Trabajar con conversaciones reales
 
-Con una sesión de Codex abierta, ejecuta `./Start-CodexKeep.ps1` desde `Rust/Next` y pulsa **Añadir chat**. Busca una conversación por título, proyecto o ruta de carpeta. Para iniciar otra, elige **Nuevo chat en carpeta…** y confirma una carpeta existente. Consulta la [guía del modo interactivo](Rust/Next/engine/README.md#espacio-de-trabajo-con-envíos-reales) y empieza con hilos de ensayo. **Enter envía un mensaje real** que puede consumir cuota y ejecutar herramientas.
+Con una sesión iniciada en Codex para Windows, abre `CodexKeep.exe` con un doble clic y pulsa **Añadir chat**. El cliente localiza el paquete de Codex registrado en Windows. También puedes [crear un ZIP portátil](Rust/Next/engine/README.md#paquete-portátil-de-prueba) desde la compilación local. Busca una conversación por título, proyecto o ruta de carpeta. Para iniciar otra, elige **Nuevo chat en carpeta…** y confirma una carpeta existente. Consulta la [guía del modo interactivo](Rust/Next/engine/README.md#espacio-de-trabajo-con-envíos-reales) y empieza con hilos de ensayo. **Enter envía un mensaje real** que puede consumir cuota y ejecutar herramientas.
 
 - **Continuidad.** Cada cuadro corresponde a un hilo de Codex. La aplicación vuelve a leer las conversaciones al recuperar la conexión y verifica la identidad de la cuenta antes de mostrar datos nuevos.
 - **Entrega.** El cliente guarda el pendiente cifrado antes de solicitar el envío. Si no puede confirmar el resultado, conserva el mensaje para revisión. Una desconexión no genera un reenvío automático. Puedes solicitar el retiro de un mensaje mientras siga en la cola de Codex.

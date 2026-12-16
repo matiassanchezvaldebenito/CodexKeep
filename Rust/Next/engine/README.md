@@ -10,7 +10,7 @@ Desde Rust/Next, con PowerShell 7, Cargo, Rust MSVC x64, las herramientas de C++
 
 En PowerShell 7 x64, desde `Rust/Next`, ejecuta `./package-engine.ps1 -Build` para compilar y preparar el ZIP. Sin `-Build` se reutiliza el ejecutable local. Hazlo solo desde una copia de confianza. El script valida el formato Win32 x64, la ausencia de encabezado CLR y los dos escenarios con datos simulados.
 
-La salida predeterminada está en `.tmp/portable` en la raíz del proyecto. El ZIP contiene únicamente el ejecutable, la guía y las sumas SHA-256. Compara la suma del ZIP con el archivo contiguo mediante `Get-FileHash`. El paquete carece de firma. La versión procede de Cargo y la huella identifica el binario exacto.
+La salida predeterminada está en `.tmp/portable` en la raíz del proyecto. El ZIP contiene únicamente el ejecutable, la guía y las sumas SHA-256. Compara la suma del ZIP con el archivo contiguo mediante `Get-FileHash`. El paquete carece de firma. El script contrasta la versión de Cargo con la que muestra Windows en **Propiedades → Detalles**. La huella identifica el binario exacto.
 
 Para repetir el empaquetado con la misma versión y los mismos bytes, usa estas órdenes en la misma sesión.
 
@@ -24,7 +24,7 @@ Extrae el ZIP en una carpeta de confianza y ejecuta `.\CodexKeep.exe --demo` par
 
 ## Espacio de trabajo con envíos reales
 
-Desde `Rust/Next`, ejecuta `./Start-CodexKeep.ps1` con la sesión de Codex abierta. Al iniciar sin datos previos se verifica la cuenta predeterminada y se crea un espacio vacío para ese usuario y espacio de trabajo. Pulsa **Añadir el primer chat** o **Añadir chat**. Elige un perfil configurado y selecciona un hilo reciente. También puedes escribir el título, el nombre del proyecto o una ruta absoluta de carpeta. Confirma con **Añadir** o con un doble clic.
+Abre `CodexKeep.exe` con un doble clic y la sesión de Codex iniciada. También puedes ejecutar `./Start-CodexKeep.ps1` desde `Rust/Next`. Windows proporciona la ruta del paquete de Codex registrado para el usuario actual. El cliente omite los paquetes de desarrollo y no busca ejecutables en la carpeta actual ni en `PATH`. Si usas una instalación distinta, indica la ruta completa de confianza con `.\CodexKeep.exe --keep "C:\Ruta\codex.exe"`. Al iniciar sin datos previos se verifica la cuenta predeterminada y se crea un espacio vacío para ese usuario y espacio de trabajo. Pulsa **Añadir el primer chat** o **Añadir chat**. Elige un perfil configurado y selecciona un hilo reciente. También puedes escribir el título, el nombre del proyecto o una ruta absoluta de carpeta. Confirma con **Añadir** o con un doble clic.
 
 Se muestra una primera página de conversaciones recientes. Cada búsqueda consulta hasta ocho páginas de hilos entre todos los proyectos y devuelve hasta 60 coincidencias. Al cerrar el selector se deja terminar la consulta en curso y se omiten las páginas restantes. Al seleccionar un resultado, comprueba su carpeta antes de añadirlo. Espera a que se cargue el historial para enviar el primer mensaje. La búsqueda por proyecto depende de que el servidor local admita el catálogo de proyectos. Si la cuenta cambia o el hilo no se puede verificar, la aplicación no incorpora la selección.
 
@@ -40,7 +40,7 @@ En el modo interactivo, haz doble clic en el icono para volver a la ventana. Con
 
 Si cierras durante un envío, la aplicación puede permanecer en la bandeja hasta que se confirme el resultado. Si vuelves a mostrarla, se cancela el cierre pendiente. Los avisos de respuesta omiten el contenido del chat y dependen de la configuración de Windows.
 
-**Iniciar con Windows** aparece para una única cuenta predeterminada, sin `CODEX_HOME` personalizado, si ambas rutas son locales y compatibles. Al activarlo se guardan las dos rutas de ejecutables en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` bajo `CodexKeepNative`. Desactívalo antes de mover la aplicación o cambiar la ruta de Codex. Si la entrada apunta a otra instalación, el menú la omite.
+**Iniciar con Windows** aparece para una única cuenta predeterminada, sin `CODEX_HOME` personalizado, si ambas rutas son locales y compatibles. Al activarlo se guarda la ruta de CodexKeep y, si usas una instalación distinta del paquete registrado, también la de Codex en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` bajo `CodexKeepNative`. Desactívalo antes de mover la aplicación o cambiar la ruta de Codex. Si la entrada apunta a otra instalación, el menú la omite.
 
 ### Administrar cuentas
 

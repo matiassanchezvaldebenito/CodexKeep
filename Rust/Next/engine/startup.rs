@@ -93,6 +93,12 @@ fn command(app: &Path, cli: &Path) -> Option<Vec<u16>> {
     (line.len() <= MAX_COMMAND + 1).then_some(line)
 }
 
+fn installed_command(app: &Path) -> Option<Vec<u16>> {
+    let app = executable(app, "CodexKeep.exe")?;
+    let line = wide(&format!("\"{app}\""));
+    (line.len() <= MAX_COMMAND + 1).then_some(line)
+}
+
 pub struct Startup(Vec<u16>);
 impl Startup {
     pub fn new(exe: &Path) -> Option<Self> {
@@ -100,7 +106,11 @@ impl Startup {
             return None;
         }
         let app = env::current_exe().ok()?;
-        let line = command(&app, exe)?;
+        let line = if crate::discovery::installed().as_deref() == Ok(exe) {
+            installed_command(&app)?
+        } else {
+            command(&app, exe)?
+        };
         for path in [app.as_path(), exe] {
             repo::local_dir(path.parent()?)?;
             if !path.is_file() {
@@ -203,6 +213,14 @@ mod tests {
     use super::*;
     const APP: &str = r"C:\Aplicación Local\CodexKeep.exe";
     const CLI: &str = r"D:\Codex CLI\codex.exe";
+    #[test]
+    fn store_launch_does_not_pin_a_versioned_cli_path() {
+        assert_eq!(
+            installed_command(Path::new(APP)),
+            Some(wide(&format!("\"{APP}\"")))
+        );
+        assert!(installed_command(Path::new("CodexKeep.exe")).is_none());
+    }
     #[test]
     fn only_literal_quoted_executables() {
         let line = command(Path::new(APP), Path::new(CLI)).unwrap();

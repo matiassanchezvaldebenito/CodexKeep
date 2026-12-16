@@ -27,7 +27,7 @@ if ($Build) {
     finally { Pop-Location }
 }
 
-# Cargo es la fuente de versión. El piloto original no tiene VERSIONINFO.
+# El manifiesto, el protocolo y el recurso VERSIONINFO deben coincidir.
 $manifest = Get-Content -LiteralPath "$engine/Cargo.toml" -Raw
 $lock = Get-Content -LiteralPath "$engine/Cargo.lock" -Raw
 $reader = Get-Content -LiteralPath "$engine/reader.rs" -Raw
@@ -48,8 +48,9 @@ foreach ($path in $source, $pilot) {
 $sha = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 if ($sha -ne (Get-FileHash -LiteralPath $pilot -Algorithm SHA256).Hash -or
     ($ExpectedSha256 -and $sha -ne $ExpectedSha256)) { throw 'El SHA-256 del Release no coincide.' }
-$fileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($source).FileVersion
-if ($fileVersion -and $fileVersion -cne $version -and $fileVersion -cne "$version.0") {
+$info = [Diagnostics.FileVersionInfo]::GetVersionInfo($source)
+if ($info.ProductName -cne 'CodexKeep' -or $info.OriginalFilename -cne 'CodexKeep.exe' -or
+    $info.ProductVersion -cne $version -or $info.FileVersion -cnotin @($version, "$version.0")) {
     throw 'La versión incrustada difiere de Cargo.'
 }
 $base = "CodexKeep-$version-win-x64-$($sha.Substring(0,12))"
@@ -135,15 +136,16 @@ Para explorar seis cuadros simulados sin iniciar Codex ni enviar mensajes, ejecu
     .\CodexKeep.exe --demo
 
 Para usar conversaciones reales necesitas Codex para Windows con sesión iniciada.
-Localiza su ejecutable, revisa la ruta y utiliza únicamente la instalación de confianza.
-
-    (Get-Command codex.exe -CommandType Application).Source
+Haz doble clic en CodexKeep.exe. El cliente busca el paquete registrado de Codex
+para el usuario actual. Si usas otra instalación de confianza, indica su ruta
+completa en PowerShell.
     .\CodexKeep.exe --keep 'RUTA_ABSOLUTA_DE_CODEX.EXE'
 
 Elige la cuenta, el hilo y la carpeta antes de pulsar Enter. En modo real Enter
 envía contenido y adjuntos, puede consumir cuota y ejecutar herramientas.
-Mayús + Enter añade una línea. Las autorizaciones y los turnos de Desktop se
-gestionan en Codex. Si dudas de una entrega, revisa la cola y el historial
+Mayús + Enter añade una línea. Las autorizaciones del modo predeterminado se
+gestionan en Codex. El modo directo experimental requiere confirmación para
+activarlo y solo admite solicitudes de ejecución individuales compatibles. Si dudas de una entrega, revisa la cola y el historial
 antes de repetirla. Crear un chat guarda una conversación real en Codex.
 
 Antes de mover o borrar el ejecutable, desactiva Iniciar con Windows si lo habilitaste.

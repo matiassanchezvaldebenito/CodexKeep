@@ -10,6 +10,7 @@ mod desk;
 mod details;
 mod diagnostics;
 mod direct;
+mod discovery;
 mod folder;
 mod history_actions;
 mod limits;
@@ -198,6 +199,20 @@ unsafe fn display(accounts: &[Account], panes: &[(usize, Messages)], check: bool
     Ok(())
 }
 fn run(args: &[String]) -> Result<String> {
+    if args.is_empty()
+        || matches!(args,[flag] if flag=="--keep")
+        || matches!(args,[flag,_] if flag=="--import")
+    {
+        let cli = discovery::installed()?;
+        let mut start = vec![
+            "--keep".into(),
+            cli.to_str().ok_or("Ruta de Codex no válida")?.to_owned(),
+        ];
+        if let [_, file] = args {
+            start.push(file.clone());
+        }
+        return run(&start);
+    }
     if args.first().is_some_and(|s| s == "--keep") {
         let (exe, profiles, desk) = desk::open(args)?;
         let result = unsafe { watch::run(exe.clone(), profiles, "--keep", Some(desk)) }?;
@@ -275,7 +290,11 @@ fn main() {
         );
     }
     if let Err(e) = r {
-        if args.first().is_some_and(|s| s == "--keep") {
+        if args.is_empty()
+            || args
+                .first()
+                .is_some_and(|s| matches!(s.as_str(), "--keep" | "--import"))
+        {
             #[link(name = "user32")]
             extern "system" {
                 fn MessageBoxW(h: H, text: *const u16, title: *const u16, flags: u32) -> i32;
