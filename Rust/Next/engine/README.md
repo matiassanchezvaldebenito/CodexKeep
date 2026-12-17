@@ -38,7 +38,7 @@ Si se interrumpe la operación, busca primero el chat por carpeta en Codex. Pued
 
 ### Bandeja de Windows
 
-En el modo interactivo, haz doble clic en el icono para volver a la ventana. Con el botón derecho puedes ocultarla, elegir un atajo global o consultar **Diagnóstico local**. El atajo empieza desactivado y la elección se guarda en el espacio cifrado. El diagnóstico muestra memoria actual y tiempo acumulado de CPU de la aplicación y de cada servidor de Codex, sin guardar un registro.
+En el modo interactivo, haz doble clic en el icono para volver a la ventana. Con el botón derecho puedes ocultarla, elegir un atajo global o consultar **Diagnóstico local**. El atajo empieza desactivado y la elección se guarda en el espacio cifrado. También puedes abrir **Diagnóstico local** desde los tres puntos del encabezado, incluso sin chats abiertos. El diagnóstico muestra memoria actual y tiempo acumulado de CPU de la aplicación y de cada servidor de Codex, sin guardar un registro.
 
 Si cierras durante un envío, la aplicación puede permanecer en la bandeja hasta que se confirme el resultado. Si vuelves a mostrarla, se cancela el cierre pendiente. Los avisos de respuesta omiten el contenido del chat y dependen de la configuración de Windows.
 

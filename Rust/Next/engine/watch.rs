@@ -575,6 +575,22 @@ unsafe fn ask(hwnd: H, body: &str, can_cancel: bool) -> i32 {
     )
 }
 
+unsafe fn show_diagnostics(hwnd: H, workers: &[Worker]) {
+    let ids: Vec<_> = workers
+        .iter()
+        .map(|w| w.pid.load(Ordering::Relaxed))
+        .collect();
+    let text: Vec<_> = crate::diagnostics::report(&ids)
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let title: Vec<_> = "CodexKeep · Diagnóstico local"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), 64);
+}
+
 unsafe fn warn(hwnd: H, reason: &str) {
     let text = reason.encode_utf16().chain([0]).collect::<Vec<_>>();
     MessageBoxW(hwnd, text.as_ptr(), std::ptr::null(), 48);
@@ -728,19 +744,7 @@ unsafe fn pump(
                 crate::tray::Action::Pass => {}
                 crate::tray::Action::Handled => continue,
                 crate::tray::Action::Report => {
-                    let ids: Vec<_> = workers
-                        .iter()
-                        .map(|w| w.pid.load(Ordering::Relaxed))
-                        .collect();
-                    let text: Vec<_> = crate::diagnostics::report(&ids)
-                        .encode_utf16()
-                        .chain([0])
-                        .collect();
-                    let title: Vec<_> = "CodexKeep · Diagnóstico local"
-                        .encode_utf16()
-                        .chain([0])
-                        .collect();
-                    MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), 64);
+                    show_diagnostics(hwnd, workers);
                     continue;
                 }
                 crate::tray::Action::Shortcut(index) => {
@@ -855,6 +859,10 @@ unsafe fn pump(
                 let mut layout = None;
                 let mut changed = [false; sync::MAX_VISIBLE];
                 for (action, position, text) in desk::actions() {
+                    if action == "diag" {
+                        show_diagnostics(hwnd, workers);
+                        continue;
+                    }
                     if let Some(stale) = changed.get_mut(position) {
                         if *stale
                             && matches!(action.as_str(), "removeFile" | "send" | "queue" | "direct")
@@ -1825,6 +1833,9 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
         let scale = GetDpiForSystem() as H;
         let mut bounds = Rect::default();
         GetClientRect(hwnd, &mut bounds);
+        let header = (bounds.2 as H - 20 * scale / 96) | ((20 * scale / 96) << 16);
+        SendMessageW(hwnd, 0x201, 1, header);
+        assert_eq!(desk::actions(), [("diag".to_owned(), 0, String::new())]);
         let center = (bounds.2 as H / 2) | (((bounds.3 as H / 2) + 40 * scale / 96) << 16);
         SendMessageW(hwnd, 0x201, 1, center);
         assert_eq!(desk::actions()[0].0, "add");

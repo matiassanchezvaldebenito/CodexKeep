@@ -22,6 +22,7 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
         || !matches!(
             action,
             "closing"
+                | "diag"
                 | "draft"
                 | "attach"
                 | "drop"
