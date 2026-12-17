@@ -23,6 +23,7 @@ pub unsafe fn capture(action: &str, index: i32, value: *const u16) -> bool {
             action,
             "closing"
                 | "diag"
+                | "read"
                 | "draft"
                 | "attach"
                 | "drop"
@@ -648,6 +649,27 @@ impl Desk {
         }
         Ok(())
     }
+    fn unread_reply(&self, slot: usize) -> Option<&str> {
+        if !self.enabled(slot) {
+            return None;
+        }
+        let (owner, id) = &self.routes[slot];
+        let reply = self.recent[*owner].get(id)?.first()?.completed_reply()?;
+        (self.data["state"][self.key(slot)]["lastReadTurn"] != reply).then_some(reply)
+    }
+    pub fn unread(&self, slot: usize) -> bool {
+        self.unread_reply(slot).is_some()
+    }
+    pub fn mark_read(&mut self, slot: usize) -> bool {
+        let Some(reply) = self.unread_reply(slot) else {
+            return false;
+        };
+        let key = self.key(slot);
+        let marker = json!(reply);
+        self.data["state"][key]["lastReadTurn"] = marker;
+        self.dirty = true;
+        true
+    }
     pub fn draft(&mut self, slot: usize, text: String) {
         if self.enabled(slot) {
             let k = self.key(slot);
@@ -1201,6 +1223,54 @@ mod tests {
     }
     fn profile(home: &Path, u: &str) -> Value {
         json!({"home":home,"userId":u,"chatgptAccountId":"same","threads":[ID]})
+    }
+    #[test]
+    fn read_marker_is_private_and_requires_a_visible_completed_reply() {
+        let root = env::temp_dir().join(format!("CodexKeep-read-{}", std::process::id()));
+        let a = root.join("a");
+        let b = root.join("b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let (_, mut d) =
+            Desk::load(&root, Some(json!([profile(&a, "A"), profile(&b, "B")]))).unwrap();
+        let history = |id: &str, status: &str, hidden: bool| {
+            let turns = outbox::turns(&json!({"data":[{"id":id,"status":status,"items":[{
+                "type":"agentMessage","text":"same","moderation":{"moderated":hidden}
+            }]}]}));
+            Some(History::from([(ID.into(), turns)]))
+        };
+        for i in 0..2 {
+            d.observe(i, history("first", "completed", false));
+            assert!(d.unread(i));
+        }
+        assert!(d.mark_read(0));
+        assert!(!d.mark_read(0));
+        assert!(d.unread(1));
+        d.flush().unwrap();
+        drop(d);
+        let (_, mut d) = Desk::load(&root, None).unwrap();
+        assert!(!d.mark_read(1));
+        for i in 0..2 {
+            d.observe(i, history("first", "completed", false));
+        }
+        assert!(!d.unread(0));
+        assert!(d.unread(1));
+        for (status, hidden) in [("inProgress", false), ("interrupted", false), ("completed", true)] {
+            d.observe(0, history("next", status, hidden));
+            assert!(!d.mark_read(0));
+        }
+        d.observe(0, history("next", "completed", false));
+        assert!(d.unread(0));
+        d.observe(0, None);
+        assert!(!d.unread(0));
+        assert!(!d.mark_read(0));
+        drop(d);
+        for f in ["workspace.dpapi", "workspace.lock"] {
+            fs::remove_file(root.join(f)).unwrap()
+        }
+        for dir in [a, b, root] {
+            fs::remove_dir(dir).unwrap()
+        }
     }
     #[test]
     fn same_thread_two_users_restart_and_guard() {

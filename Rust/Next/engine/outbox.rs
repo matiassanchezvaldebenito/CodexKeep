@@ -29,6 +29,7 @@ fn uuid() -> Result<String> {
 pub struct Turn {
     id: String,
     agents: Vec<String>,
+    visible_reply: bool,
     status: String,
     client: Option<String>,
     input: Option<std::sync::Arc<Value>>,
@@ -54,6 +55,13 @@ pub fn preview_allowed(history: &[Turn], p: &Value, item: &str) -> bool {
             .as_ref()
             .is_none_or(|client| p["client"] == *client)
         && latest.agents.iter().all(|id| !id.is_empty() && id != item)
+}
+
+impl Turn {
+    pub fn completed_reply(&self) -> Option<&str> {
+        (self.visible_reply && self.status == "completed" && !self.id.is_empty())
+            .then_some(self.id.as_str())
+    }
 }
 
 pub type History = HashMap<String, Vec<Turn>>;
@@ -106,8 +114,14 @@ pub fn turns(data: &Value) -> Vec<Turn> {
                 .filter(|i| i["type"] == "agentMessage")
                 .map(|i| i["id"].as_str().unwrap_or_default().to_owned())
                 .collect();
+            let visible_reply = t["items"].as_array()?.iter().any(|item| {
+                item["type"] == "agentMessage"
+                    && crate::stream::visible(item)
+                    && item["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+            });
             Some(Turn {
                 agents,
+                visible_reply,
                 id,
                 client,
                 input,
@@ -359,6 +373,7 @@ mod tests {
     fn row(id: &str) -> Turn {
         Turn {
             agents: vec![],
+            visible_reply: false,
             id: id.into(),
             status: "completed".into(),
             client: None,

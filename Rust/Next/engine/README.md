@@ -36,6 +36,10 @@ En **Añadir chat**, comprueba la cuenta y pulsa **Nuevo chat en carpeta…**. E
 
 Si se interrumpe la operación, busca primero el chat por carpeta en Codex. Puede haberse creado aunque CodexKeep no haya podido incorporarlo. La aplicación no repite la creación automáticamente.
 
+### Respuestas sin leer
+
+**Respuesta nueva** indica que el último turno terminó con una respuesta visible. Pulsa el historial o enfoca el editor para marcarla como leída. La marca se guarda por cuenta e hilo en el espacio cifrado local. No modifica el estado de lectura en Codex Desktop.
+
 ### Bandeja de Windows
 
 En el modo interactivo, haz doble clic en el icono para volver a la ventana. Con el botón derecho puedes ocultarla, elegir un atajo global o consultar **Diagnóstico local**. El atajo empieza desactivado y la elección se guarda en el espacio cifrado. También puedes abrir **Diagnóstico local** desde los tres puntos del encabezado, incluso sin chats abiertos. El diagnóstico muestra memoria actual y tiempo acumulado de CPU de la aplicación y de cada servidor de Codex, sin guardar un registro.

@@ -415,6 +415,7 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
                     fields[2] = crate::clean(cwd);
                 }
             }
+            fields[8] = u8::from(d.unread(slot)).to_string();
             fields[10] = u8::from(d.enabled(slot) && d.more[*owner].contains(id)).to_string();
             fields[3] =
                 if !d.error && !d.pending_direct(slot) && (d.queued(slot) || d.uncertain(slot)) {
@@ -422,6 +423,9 @@ fn frame(panels: &[Panel], desk: Option<&Desk>) -> String {
                 } else {
                     status.into()
                 };
+            if fields[8] == "1" && !pending && !d.error && !d.queued(slot) {
+                fields[3].insert_str(0, "Respuesta nueva · ");
+            }
             if d.enabled(slot) {
                 if let Some((label, shared)) = d.branches.get(&d.routes[slot]) {
                     fields[2] = crate::clean(label);
@@ -890,6 +894,7 @@ unsafe fn pump(
                         None => continue,
                     };
                     match action.as_str() {
+                        "read" => repaint |= d.mark_read(index),
                         "draft" => d.draft(index, text),
                         "copy" | "link" if d.enabled(index) => {
                             let result = if action == "copy" {
