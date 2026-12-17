@@ -1,6 +1,6 @@
 # Validación de CodexKeep
 
-**Corte del 16 de diciembre de 2026.** El cliente nativo recuperó seis conversaciones después de interrumpir su conexión de ensayo. En pruebas de envío con una cuenta, cada instrucción produjo un solo turno. Dos compilaciones de Rust completaron por separado ocho horas efectivas de lectura. Aún falta comprobar la actualización visual en ambos clientes sin reabrir el hilo y el uso simultáneo de dos cuentas reales.
+**Corte del 16 de diciembre de 2026.** Dos compilaciones de Rust completaron por separado ocho horas efectivas de lectura. Con una cuenta real se verificaron la creación de dos chats, el envío por cola y en modo directo, la interrupción y la recepción de una respuesta de Desktop en una ventana Win32 abierta.
 
 La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz principal por Rust y Win32, pero conserva el motor de la referencia. El cliente nativo también implementa el motor en Rust. Ambos clientes consultan un proceso externo de Codex.
 
@@ -10,12 +10,12 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 | --- | --- | --- | --- |
 | Nativa | Pruebas locales con Cargo | 142 aprobadas y siete pruebas de integración opcionales | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
 | Nativa | Selección de conversaciones | El selector Win32 encontró un hilo de ensayo por carpeta y verificó la misma conversación al seleccionarla. | Una cuenta real, sin envíos. La búsqueda por proyecto, los cambios de cuenta y las respuestas tardías se verificaron con datos simulados. |
-| Nativa | Creación en carpeta | Se verificaron las opciones del diálogo de Windows sin mostrarlo y la protección frente a una segunda solicitud. | Las respuestas de Codex, el cambio de cuenta y los fallos de escritura se simularon. Falta comprobar la creación persistente y la reapertura en una sesión de ensayo aislada. |
+| Nativa | Creación en carpeta | Dos chats nuevos conservaron el título y la carpeta. Una segunda conexión confirmó que ambos estaban vacíos. | Se utilizó una cuenta real y un espacio local de ensayo separado. Los cambios de identidad y los fallos de escritura se simularon. |
 | Nativa | Repositorios por cuadro | La rama detectada desde la raíz de un repositorio real y desde una subcarpeta coincidió con `git branch --show-current`. | Se probaron con datos locales el cambio de cuenta, la persistencia de carpetas y los avisos por copia compartida. Los casos de worktree, submódulo y HEAD separado usan metadatos sintéticos. |
 | Nativa | Revisión de la cola | Se consultaron la cola y los últimos turnos de un hilo de ensayo con un identificador ficticio ausente. | La consulta real fue de solo lectura. El retiro, las respuestas incompletas y los cambios de cuenta se probaron con respuestas simuladas. |
-| Nativa | Adjuntos | Se comprobó el clic en el clip, la selección múltiple configurada en Windows, la recuperación de rutas y la conversión de un mapa de bits sintético a PNG cifrado. Alterar o intercambiar los archivos cifrados impidió su lectura. | Las pruebas no modifican el portapapeles del usuario. Faltan el recorrido manual de pegado y arrastre y la entrega real de adjuntos en un perfil de ensayo. |
+| Nativa | Adjuntos | Una imagen sintética de dos colores se convirtió a PNG, se cifró localmente y se envió en modo directo. El modelo identificó ambos colores en orden. | El mapa de bits se generó en memoria. En pruebas locales se verificaron el clip, la selección múltiple y la recuperación de rutas. Alterar o intercambiar los archivos cifrados impidió su lectura. Falta probar el pegado desde el portapapeles y el arrastre manual. |
 | Nativa | Respuesta progresiva | El servidor simulado produjo dos fragmentos antes de confirmar el inicio. El lector los unió en orden. Se comprobó por separado que el texto parcial desaparece al recibir el mismo mensaje en el historial. | Faltan la observación visual de fragmentos sucesivos y la comparación en vivo con Desktop. |
-| Nativa | Modo directo experimental | Un proceso de ensayo por entrada y salida estándar simuló la pérdida de la respuesta inicial, una solicitud previa a la confirmación y la interrupción del turno. Las pruebas Win32 usaron diálogos ocultos. | El servidor de prueba carece de acceso a Codex. Faltan el envío directo real, la liberación del hilo y la comprobación en Desktop. |
+| Nativa | Modo directo experimental | Un turno real terminó con la respuesta esperada. Desktop confirmó la interrupción del siguiente y el mismo hilo aceptó después la imagen. | La pérdida de la respuesta inicial y las solicitudes de aprobación se probaron con un servidor simulado. |
 | Nativa | Seis perfiles con el mismo identificador de hilo | Cada botón de envío Win32 recibió dos clics. El motor preparó una solicitud por cuadro, rechazó el segundo intento y mostró dos actualizaciones parciales en el cuadro correcto después de reordenar. Al reabrir el espacio cifrado se recuperaron seis borradores. | Se simularon perfiles y respuestas. La prueba no envía solicitudes al servidor y comprueba el contenido del modelo y los contadores de los controles. |
 | Nativa | Administración de cuentas | El espacio cifrado conservó borradores, orden y opciones de deshacer de otros perfiles al cambiar las cuentas y reabrirlo. | Se usaron perfiles simulados, carpetas locales y respuestas de identidad de prueba. Faltan el recorrido interactivo completo y dos cuentas reales simultáneas. |
 | Nativa | Inicio desde el ejecutable | La ruta devuelta por Windows coincidió con la instalación de Codex utilizada en el ensayo. Se comprobó la versión incrustada en las propiedades del archivo. | La prueba opcional `registered_codex_matches_expected_installation` compara la ruta con `KEEP_TEST_CODEX` sin abrir un perfil. |
@@ -33,6 +33,16 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 | Híbrida | Pausa nocturna durante la prueba visible | Tras 6 h 59 min efectivos hubo fallos de lectura y detección de controles. Se recuperaron los seis historiales y los seis controles. La prueba acumuló 24 alertas antes de reanudar el cómputo. | Las alertas cuentan muestras. La causa exacta de la pérdida de controles sigue abierta. |
 
 Los resultados pertenecen a las corridas indicadas. La recuperación del historial muestra que los datos volvieron a estar disponibles. Para acreditar sincronización visual hay que observar el mismo turno en las dos ventanas abiertas.
+
+## Continuidad con una cuenta real
+
+Se instrumentó una copia de [ce344da](https://github.com/matiassanchezvaldebenito/CodexKeep/commit/ce344da09e738ea47c0725d5f511484b053e75e8) para observar dos hilos nuevos en carpetas distintas. El ensayo privado comprobó la identidad, la carpeta y el identificador de cada hilo antes de enviar. La suite pública conserva el requisito de un perfil separado para su prueba opcional de creación.
+
+1. En el primer hilo, CodexKeep envió una instrucción por la cola. En el segundo usó el modo directo. Se rechazó un segundo intento de preparar cada envío. Desktop registró un turno completo por hilo.
+2. El conector de Desktop inició otro turno en el primer hilo. El cuadro Win32 ya abierto incorporó la respuesta una sola vez. El segundo cuadro mantuvo sus dos mensajes. Desktop representó la instrucción como evento interno, por lo que este paso no prueba la visualización de un mensaje escrito en el editor.
+3. En el segundo hilo se interrumpió un turno directo. Desktop informó `interrupted` con fecha de término. El envío posterior de la imagen se completó en ese mismo hilo. Al reabrir el espacio cifrado, ambos hilos tenían la cola vacía y ningún envío pendiente.
+
+La comparación usó los turnos del conector, el historial leído por Rust y los contadores de los controles Win32. No se capturó la pantalla de Desktop. Los identificadores, las rutas y los mensajes de la cuenta quedan fuera del repositorio.
 
 ## Reproducir las pruebas locales
 
@@ -138,4 +148,4 @@ cargo test --locked direct_writer_over_stdio -- --ignored
 
 ## Criterios pendientes
 
-Antes de sustituir la referencia, falta verificar dos cuentas reales, comprobar los turnos en ambas ventanas en los dos sentidos y repetir el ensayo prolongado con el motor nativo. Quedan por validar en una sesión de ensayo los adjuntos, el modo directo y la interrupción de turnos activos.
+Antes de sustituir la referencia, comprueba el envío desde el editor de Desktop y la actualización en ambas ventanas sin reabrir el hilo. Quedan pendientes la interacción manual con adjuntos y bandeja, el inicio de sesión en Windows y la prueba del paquete en otro equipo. La validación simultánea de dos cuentas reales y sus cuotas queda para una etapa posterior.
