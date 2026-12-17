@@ -1,6 +1,6 @@
 # Validación de CodexKeep
 
-**Corte del 16 de diciembre de 2026.** Dos compilaciones de Rust completaron por separado ocho horas efectivas de lectura. Con una cuenta real se verificaron la creación de dos chats, el envío por cola y en modo directo, la interrupción y la recepción de una respuesta de Desktop en una ventana Win32 abierta.
+**Corte del 17 de diciembre de 2026.** Dos compilaciones de Rust completaron por separado ocho horas efectivas de lectura. Con una cuenta real se verificaron la creación de dos chats, el envío por cola y en modo directo, la interrupción y la recepción de una respuesta de Desktop en una ventana Win32 abierta.
 
 La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz principal por Rust y Win32, pero conserva el motor de la referencia. El cliente nativo también implementa el motor en Rust. Ambos clientes consultan un proceso externo de Codex.
 
@@ -42,7 +42,9 @@ Se instrumentó una copia de [ce344da](https://github.com/matiassanchezvaldebeni
 2. El conector de Desktop inició otro turno en el primer hilo. El cuadro Win32 ya abierto incorporó la respuesta una sola vez. El segundo cuadro mantuvo sus dos mensajes. Desktop representó la instrucción como evento interno, por lo que este paso no prueba la visualización de un mensaje escrito en el editor.
 3. En el segundo hilo se interrumpió un turno directo. Desktop informó `interrupted` con fecha de término. El envío posterior de la imagen se completó en ese mismo hilo. Al reabrir el espacio cifrado, ambos hilos tenían la cola vacía y ningún envío pendiente.
 
-La comparación usó los turnos del conector, el historial leído por Rust y los contadores de los controles Win32. No se capturó la pantalla de Desktop. Los identificadores, las rutas y los mensajes de la cuenta quedan fuera del repositorio.
+El 17 de diciembre se envió una instrucción desde el editor de Desktop. El historial de Codex registró un mensaje del usuario y una respuesta en un único turno completado. El observador Win32 permaneció abierto. El contador del primer cuadro pasó de tres a cuatro y después a cinco mensajes. El segundo permaneció en cinco. Una captura del cliente confirmó el texto de ambos mensajes en el primer cuadro.
+
+La comparación usó los turnos del conector, el historial leído por Rust y los contadores de los controles Win32. No se midió el instante de presentación de los píxeles en ambas pantallas. Los identificadores, las rutas y los mensajes de la cuenta quedan fuera del repositorio.
 
 ## Reproducir las pruebas locales
 
@@ -148,4 +150,4 @@ cargo test --locked direct_writer_over_stdio -- --ignored
 
 ## Criterios pendientes
 
-Antes de sustituir la referencia, comprueba el envío desde el editor de Desktop y la actualización en ambas ventanas sin reabrir el hilo. Quedan pendientes la interacción manual con adjuntos y bandeja, el inicio de sesión en Windows y la prueba del paquete en otro equipo. La validación simultánea de dos cuentas reales y sus cuotas queda para una etapa posterior.
+Antes de sustituir la referencia, falta observar en Desktop la actualización de un hilo ya abierto al enviar desde el editor de CodexKeep. Quedan pendientes la interacción manual con adjuntos y bandeja, el inicio de sesión en Windows y la prueba del paquete en otro equipo. La validación simultánea de dos cuentas reales y sus cuotas queda para una etapa posterior.
