@@ -1668,6 +1668,32 @@ fn two_profiles_same_id_live_updates() {
     assert_eq!(before, locked.split("\nC\t").last().unwrap());
 }
 
+#[cfg(test)]
+unsafe fn drop_test_files(hwnd: H, x: i32, y: i32, files: &[String]) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> H;
+        fn GlobalLock(mem: H) -> *mut u16;
+        fn GlobalUnlock(mem: H) -> i32;
+    }
+    // DROPFILES has five 32-bit fields followed by a double-NUL UTF-16 list.
+    let header = [20i32, x, y, 0, 1];
+    let paths: Vec<u16> = files
+        .iter()
+        .flat_map(|s| s.encode_utf16().chain([0]))
+        .chain([0])
+        .collect();
+    let mem = GlobalAlloc(2, 20 + paths.len() * 2);
+    assert_ne!(mem, 0);
+    let data = GlobalLock(mem);
+    assert!(!data.is_null());
+    std::ptr::copy_nonoverlapping(header.as_ptr(), data.cast(), header.len());
+    std::ptr::copy_nonoverlapping(paths.as_ptr(), data.byte_add(20), paths.len());
+    GlobalUnlock(mem);
+    // WM_DROPFILES transfers ownership to the window, which calls DragFinish.
+    SendMessageW(hwnd, 0x233, mem, 0);
+}
+
 #[test]
 fn native_drag_discard_and_undo_keep_editors_isolated() {
     use std::{env, fs};
@@ -1684,6 +1710,11 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
     d.draft(1, "draft B".into());
     d.set_detail(0, Detail::Alias, "title A").unwrap();
     d.set_detail(0, Detail::Note, "private note").unwrap();
+    let files = ["uno ñ.txt", "dos.txt"].map(|name| {
+        let path = root.join(name);
+        fs::write(&path, b"test").unwrap();
+        path.to_str().unwrap().to_owned()
+    });
     let mut panels = [Panel {
         account: Account {
             alias: "A".into(),
@@ -1748,6 +1779,19 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
         let mut text = [0u16; 32];
         let n = SendMessageW(edit, 13, 32, text.as_mut_ptr() as H);
         assert_eq!(String::from_utf16(&text[..n as usize]).unwrap(), "draft B");
+        drop_test_files(hwnd, -1, -1, &files);
+        assert!(desk::actions().is_empty());
+        let x = native::inspect_matrix(0, 0) + 15;
+        let y = native::inspect_matrix(0, 1) + 40;
+        drop_test_files(hwnd, x, y, &files);
+        let events = desk::actions();
+        assert_eq!(events, [("drop".to_owned(), 0, files.join("\n"))]);
+        let (_, pos, payload) = &events[0];
+        let paths: Vec<_> = payload.lines().map(str::to_owned).collect();
+        d.attach(d.slot_at(*pos).unwrap(), &paths).unwrap();
+        assert!(d.files(0).is_empty());
+        assert_eq!(d.files(1), files);
+        paint(hwnd, &panels, Some(&d)).unwrap();
         let rendered = frame(&panels, Some(&d));
         assert!(!rendered.contains("private note"));
         assert!(rendered.find("draft B").unwrap() < rendered.find("title A").unwrap());
@@ -1799,6 +1843,15 @@ fn native_drag_discard_and_undo_keep_editors_isolated() {
         native::destroy_matrix();
     }
     drop(d);
+    let (_, mut reopened) = Desk::load(&root, None).unwrap();
+    reopened.observe(0, Some(History::new()));
+    assert_eq!(reopened.slot_at(0), Some(1));
+    assert!(reopened.files(0).is_empty());
+    assert_eq!(reopened.files(1), files);
+    drop(reopened);
+    for file in files {
+        fs::remove_file(file).unwrap();
+    }
     for name in ["workspace.dpapi", "workspace.lock"] {
         fs::remove_file(root.join(name)).unwrap();
     }
