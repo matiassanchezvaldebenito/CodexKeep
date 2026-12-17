@@ -12,9 +12,9 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 | Nativa | Selección de conversaciones | El selector Win32 encontró un hilo de ensayo por carpeta y verificó la misma conversación al seleccionarla. | Una cuenta real, sin envíos. La búsqueda por proyecto, los cambios de cuenta y las respuestas tardías se verificaron con datos simulados. |
 | Nativa | Creación en carpeta | Dos chats nuevos conservaron el título y la carpeta. Una segunda conexión confirmó que ambos estaban vacíos. | Se utilizó una cuenta real y un espacio local de ensayo separado. Los cambios de identidad y los fallos de escritura se simularon. |
 | Nativa | Repositorios por cuadro | La rama detectada desde la raíz de un repositorio real y desde una subcarpeta coincidió con `git branch --show-current`. | Se probaron con datos locales el cambio de cuenta, la persistencia de carpetas y los avisos por copia compartida. Los casos de worktree, submódulo y HEAD separado usan metadatos sintéticos. |
-| Nativa | Revisión de la cola | Se consultaron la cola y los últimos turnos de un hilo de ensayo con un identificador ficticio ausente. | La consulta real fue de solo lectura. El retiro, las respuestas incompletas y los cambios de cuenta se probaron con respuestas simuladas. |
+| Nativa | Revisión de la cola | Se consultaron la cola y los últimos turnos de un hilo de ensayo con un identificador ficticio ausente. | También se retiró un envío real de ensayo. Las respuestas incompletas y los cambios de cuenta se probaron con respuestas simuladas. |
 | Nativa | Adjuntos | Una imagen sintética de dos colores se convirtió a PNG, se cifró localmente y se envió en modo directo. El modelo identificó ambos colores en orden. | El mapa de bits se generó en memoria. En pruebas locales se verificaron el clip, la selección múltiple y la recuperación de rutas. Alterar o intercambiar los archivos cifrados impidió su lectura. Se simuló la entrega de archivos mediante el mensaje de Windows `WM_DROPFILES`. Faltan el pegado y el arrastre manual desde el Explorador. |
-| Nativa | Respuesta progresiva | El servidor simulado produjo dos fragmentos antes de confirmar el inicio. El lector los unió en orden. Se comprobó por separado que el texto parcial desaparece al recibir el mismo mensaje en el historial. | Faltan la observación visual de fragmentos sucesivos y la comparación en vivo con Desktop. |
+| Nativa | Respuesta progresiva | El servidor simulado produjo dos fragmentos antes de confirmar el inicio. El lector los unió en orden. Se comprobó por separado que el texto parcial desaparece al recibir el mismo mensaje en el historial. | En una prueba real se observaron fragmentos sucesivos en Win32. Queda pendiente comparar los tiempos de presentación en ambos clientes. |
 | Nativa | Modo directo experimental | Un turno real terminó con la respuesta esperada. Desktop confirmó la interrupción del siguiente y el mismo hilo aceptó después la imagen. | La pérdida de la respuesta inicial y las solicitudes de aprobación se probaron con un servidor simulado. |
 | Nativa | Seis perfiles con el mismo identificador de hilo | Cada botón de envío Win32 recibió dos clics. El motor preparó una solicitud por cuadro, rechazó el segundo intento y mostró dos actualizaciones parciales en el cuadro correcto después de reordenar. Al reabrir el espacio cifrado se recuperaron seis borradores. | Se simularon perfiles y respuestas. La prueba no envía solicitudes al servidor y comprueba el contenido del modelo y los contadores de los controles. |
 | Nativa | Administración de cuentas | El espacio cifrado conservó borradores, orden y opciones de deshacer de otros perfiles al cambiar las cuentas y reabrirlo. | Se usaron perfiles simulados, carpetas locales y respuestas de identidad de prueba. Faltan el recorrido interactivo completo y dos cuentas reales simultáneas. |
@@ -45,6 +45,16 @@ Se instrumentó una copia de [ce344da](https://github.com/matiassanchezvaldebeni
 El 17 de diciembre se envió una instrucción desde el editor de Desktop. El historial de Codex registró un mensaje del usuario y una respuesta en un único turno completado. El observador Win32 permaneció abierto. El contador del primer cuadro pasó de tres a cuatro y después a cinco mensajes. El segundo permaneció en cinco. Una captura del cliente confirmó el texto de ambos mensajes en el primer cuadro.
 
 La comparación usó los turnos del conector, el historial leído por Rust y los contadores de los controles Win32. No se midió el instante de presentación de los píxeles en ambas pantallas. Los identificadores, las rutas y los mensajes de la cuenta quedan fuera del repositorio.
+
+### Envío desde la ventana nativa
+
+En el ejecutable portátil de la segunda prueba de estabilidad se usaron dos hilos de ensayo de una misma cuenta.
+
+- En el primer cuadro, Enter envió una instrucción por la cola de Codex. La ventana y el historial mostraron una sola respuesta. No se observó si Desktop actualizó la conversación abierta sin recargarla.
+- En el segundo, el modo directo mostró avances hasta las líneas 37, 63, 94 y 119. El historial final contenía las 120 líneas numeradas en orden. Se restableció el envío por cola.
+- Al intercambiar los cuadros por arrastre, cada historial acompañó a su encabezado. Tras cerrar el segundo cuadro, **Deshacer** restauró la conversación en su posición.
+
+Un ensayo independiente con el motor Rust retiró un mensaje de la cola real tras comprobar los identificadores del cliente y de la entrada. El banco de pruebas omitió la pausa de revisión que ejecuta la interfaz y el motor rechazó la recuperación inicial. En una segunda ejecución se comprobó que la cola estaba vacía y que el hilo conservaba seis turnos. Tras activar la revisión se recuperó el texto exacto como borrador y se verificó al reabrir el espacio cifrado. No se repitió el envío.
 
 ## Reproducir las pruebas locales
 
@@ -97,6 +107,19 @@ Set-Location Rust/Next
 ```
 
 La [verificación](../Rust/Next/Host/Verify.cs) debe terminar con `FIN` y código de salida cero. Para explorar los seis cuadros de demostración, usa únicamente el modo `--offline` del híbrido.
+
+### Tamaño y operaciones de entrada y salida
+
+En Windows x64, el ejecutable portátil Rust ocupó 902 144 bytes. Los cuatro archivos de la aplicación WPF 1.2 en Release sumaron 401 836 bytes sin símbolos de depuración ni el entorno compartido de .NET Desktop.
+
+Se repitió tres veces la carga sintética de seis cuadros por implementación. La tabla muestra la mediana de los bytes transferidos por proceso según `GetProcessIoCounters` al terminar cada ejecución.
+
+| Proceso | Lectura (bytes) | Escritura (bytes) |
+| --- | ---: | ---: |
+| Rust | 34 927 | 2 902 |
+| Verificación WPF 1.2 | 1 016 974 | 364 331 |
+
+Estos contadores incluyen operaciones sobre otros dispositivos y la escritura del CSV. El ensayo WPF guarda además el espacio de trabajo y el de Rust omite esa operación. Las cifras no miden tráfico físico de disco ni permiten estimar el ahorro durante una conversación real.
 
 ## Prueba opcional del selector
 
