@@ -409,6 +409,50 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "briefly registers Ctrl+Alt+M and Ctrl+Alt+X in the interactive session"]
+    fn shortcut_registration_survives_conflict_and_releases_keys() {
+        use crate::native;
+        // Use a thread registration to emulate another owner. Only release
+        // registrations created by this test. Never synthesize keystrokes.
+        unsafe fn reserve(index: usize) -> bool {
+            let (_, mods, key) = SHORTCUTS[index];
+            RegisterHotKey(0, index as i32, mods | 0x4000, key as u32) != 0
+        }
+        unsafe {
+            let hwnd = native::create_matrix(crate::receive, 1);
+            assert_ne!(hwnd, 0);
+            // No shell icon, so a deliberate conflict cannot display a balloon.
+            let mut tray = Tray {
+                hwnd,
+                selected: 0,
+                startup: None,
+            };
+            tray.select(1);
+            assert_eq!(tray.selected, 1, "Ctrl+Alt+M unavailable");
+            assert!(reserve(2), "Ctrl+Alt+X unavailable");
+            tray.select(2);
+            assert_eq!(tray.selected, 1);
+            assert!(!reserve(1), "previous shortcut was released on conflict");
+            assert_ne!(UnregisterHotKey(0, 2), 0);
+
+            tray.select(2);
+            assert_eq!(tray.selected, 2);
+            assert!(reserve(1));
+            assert_ne!(UnregisterHotKey(0, 1), 0);
+            assert!(!reserve(2));
+            tray.select(0);
+            assert!(reserve(2));
+            assert_ne!(UnregisterHotKey(0, 2), 0);
+            tray.select(1);
+            assert_eq!(tray.selected, 1);
+            drop(tray);
+            assert!(reserve(1));
+            assert_ne!(UnregisterHotKey(0, 1), 0);
+            native::destroy_matrix();
+        }
+    }
+
+    #[test]
     fn notifications_never_echo_caller_content() {
         let payload = notice(17, "private text and a folder");
         let line = |buf: &[u16]| {

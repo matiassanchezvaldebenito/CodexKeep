@@ -8,7 +8,7 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 
 | Variante | Escenario | Resultado observado | Alcance |
 | --- | --- | --- | --- |
-| Nativa | Pruebas locales con Cargo | 142 aprobadas y seis pruebas de integración opcionales | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
+| Nativa | Pruebas locales con Cargo | 142 aprobadas y siete pruebas de integración opcionales | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
 | Nativa | Selección de conversaciones | El selector Win32 encontró un hilo de ensayo por carpeta y verificó la misma conversación al seleccionarla. | Una cuenta real, sin envíos. La búsqueda por proyecto, los cambios de cuenta y las respuestas tardías se verificaron con datos simulados. |
 | Nativa | Creación en carpeta | Se verificaron las opciones del diálogo de Windows sin mostrarlo y la protección frente a una segunda solicitud. | Las respuestas de Codex, el cambio de cuenta y los fallos de escritura se simularon. Falta comprobar la creación persistente y la reapertura en una sesión de ensayo aislada. |
 | Nativa | Repositorios por cuadro | La rama detectada desde la raíz de un repositorio real y desde una subcarpeta coincidió con `git branch --show-current`. | Se probaron con datos locales el cambio de cuenta, la persistencia de carpetas y los avisos por copia compartida. Los casos de worktree, submódulo y HEAD separado usan metadatos sintéticos. |
@@ -20,7 +20,7 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 | Nativa | Administración de cuentas | El espacio cifrado conservó borradores, orden y opciones de deshacer de otros perfiles al cambiar las cuentas y reabrirlo. | Se usaron perfiles simulados, carpetas locales y respuestas de identidad de prueba. Faltan el recorrido interactivo completo y dos cuentas reales simultáneas. |
 | Nativa | Inicio desde el ejecutable | La ruta devuelta por Windows coincidió con la instalación de Codex utilizada en el ensayo. Se comprobó la versión incrustada en las propiedades del archivo. | La prueba opcional `registered_codex_matches_expected_installation` compara la ruta con `KEEP_TEST_CODEX` sin abrir un perfil. |
 | Nativa | Paquete portátil | Dos directorios de salida produjeron el mismo SHA-256 del ZIP. Se verificaron los tres archivos y la huella del ejecutable extraído. | Se utilizó un mismo binario de confianza y se rechazaron una versión y una huella incorrectas. Falta verificar la instalación en otro equipo. |
-| Nativa | Bandeja y diagnóstico | Se midieron la memoria y el tiempo de CPU del proceso de pruebas. El atajo elegido se recuperó tras reabrir el archivo cifrado. | Un icono temporal oculto se registró, recibió un evento y se retiró. Se simuló el aviso de reinicio de Explorer. Faltan la interacción manual con el menú, el registro del atajo y el inicio de sesión en Windows. |
+| Nativa | Bandeja y diagnóstico | Se midieron la memoria y el tiempo de CPU del proceso de pruebas. El atajo elegido se recuperó tras reabrir el archivo cifrado. | Un icono temporal oculto se registró, recibió un evento y se retiró. Se simuló el aviso de reinicio de Explorer. Windows conservó el atajo previo ante un conflicto y liberó las combinaciones al cambiar, desactivar y cerrar. Faltan la interacción manual con el menú y el teclado y el inicio de sesión en Windows. |
 | Nativa | Copia y enlaces | Se verificaron los eventos del segundo cuadro, el texto Unicode multilínea y las reglas de aceptación de direcciones web. | Las pruebas de formato se ejecutan sin modificar el portapapeles ni abrir el navegador. |
 | Nativa | Retirar y deshacer | En Win32 se retiraron los dos cuadros de ensayo y se restauraron desde la ventana vacía. Se comprobó la recuperación tras reiniciar con perfiles sintéticos. | Un lector simulado verificó que se omite el historial retirado. También se probaron envíos pendientes, un registro de retiros inválido y fallos de escritura. |
 | Nativa | Arrastre y reapertura | Al mover un cuadro se conservaron el historial y el borrador del hilo. El editor reasignado quedó sin acciones de deshacer del hilo anterior. | Se simularon eventos de ratón en una ventana Win32. Una prueba separada verificó el destino de los envíos y el orden tras reiniciar con dos perfiles sintéticos que comparten un identificador de hilo. |
@@ -122,6 +122,10 @@ La prueba prolongada excluye suspensiones, intervalos excesivos, minimización y
 ## Comprobar el icono de la bandeja
 
 Con una sesión interactiva de Windows y la consola de desarrollo configurada, ejecuta `cargo test --locked hidden_shell_icon_round_trip -- --ignored` desde `Rust/Next/engine`. La prueba registra un icono temporal oculto y dirige los eventos de ensayo a una ventana auxiliar. No reinicia Explorer, configura atajos ni cambia el inicio con Windows.
+
+### Comprobar el registro de atajos
+
+Desde la misma carpeta, ejecuta `cargo test --locked shortcut_registration_survives_conflict_and_releases_keys -- --ignored` en una sesión de Windows donde **Ctrl + Alt + M** y **Ctrl + Alt + X** estén libres. La prueba reserva ambas combinaciones de forma temporal. Usa un registro adicional en el hilo de prueba para provocar el conflicto. No genera pulsaciones ni modifica preferencias. Si otra aplicación ya usa una combinación, la comprobación falla sin quitarle su registro.
 
 ## Probar el protocolo directo sin una cuenta
 
