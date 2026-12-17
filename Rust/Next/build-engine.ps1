@@ -21,6 +21,11 @@ try {
     if($LASTEXITCODE){throw 'Pruebas Rust'}
     cargo build --locked --release
     if($LASTEXITCODE){throw 'Compilación Rust'}
+    $imports = & "$vc/bin/Hostx64/x64/dumpbin.exe" /NOLOGO /DEPENDENTS ./target/release/native-pilot.exe
+    if ($LASTEXITCODE -or !($imports -match '^\s*KERNEL32\.dll\s*$')) { throw 'No se pudieron verificar las dependencias del ejecutable.' }
+    if ($imports -match '^\s*(vcruntime|msvcp|concrt|api-ms-win-crt-|ucrtbase)\S*\.dll\s*$') {
+        throw 'El ejecutable requiere el runtime dinámico de C/C++. Revisa la configuración de Cargo y RUSTFLAGS.'
+    }
     Copy-Item -LiteralPath ./target/release/native-pilot.exe -Destination ./target/release/CodexKeep.exe
     foreach($mode in @("--check-one","--check")){
         $p=Start-Process -WindowStyle Hidden -FilePath "$PWD/target/release/CodexKeep.exe" -WorkingDirectory $PWD -ArgumentList $mode -PassThru

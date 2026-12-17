@@ -4,6 +4,8 @@ El ejecutable Win32 usa Rust, GDI, DPAPI y el proceso externo de Codex App Serve
 
 ## Compilar y comprobar
 
+La compilación para MSVC x64 enlaza el runtime de C de forma estática. Ejecuta Cargo desde la carpeta del motor para que lea [.cargo/config.toml](.cargo/config.toml). El script de compilación comprueba las importaciones directas con `dumpbin /DEPENDENTS` antes de copiar el ejecutable. Si detecta dependencias dinámicas del runtime, revisa las variables de entorno que sustituyen las opciones de Cargo.
+
 Desde Rust/Next, con PowerShell 7, Cargo, Rust MSVC x64, las herramientas de C++ de Visual Studio y el SDK de Windows, ejecuta ./build-engine.ps1. El script ejecuta pruebas locales y genera engine/target/release/CodexKeep.exe. Los argumentos --demo y --demo-multi abren ejemplos de una y dos cuentas con datos simulados. No envían mensajes.
 
 ### Paquete portátil de prueba

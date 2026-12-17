@@ -110,7 +110,7 @@ La [verificación](../Rust/Next/Host/Verify.cs) debe terminar con `FIN` y códig
 
 ### Tamaño y operaciones de entrada y salida
 
-En Windows x64, el ejecutable portátil Rust ocupó 902 144 bytes. Los cuatro archivos de la aplicación WPF 1.2 en Release sumaron 401 836 bytes sin símbolos de depuración ni el entorno compartido de .NET Desktop.
+En Windows x64, el ejecutable portátil Rust de la revisión `e929a56` ocupó 902 144 bytes. Los cuatro archivos de la aplicación WPF 1.2 en Release sumaron 401 836 bytes sin símbolos de depuración ni el entorno compartido de .NET Desktop.
 
 Se repitió tres veces la carga sintética de seis cuadros por implementación. La tabla muestra la mediana de los bytes transferidos por proceso según `GetProcessIoCounters` al terminar cada ejecución.
 
@@ -120,6 +120,12 @@ Se repitió tres veces la carga sintética de seis cuadros por implementación. 
 | Verificación WPF 1.2 | 1 016 974 | 364 331 |
 
 Estos contadores incluyen operaciones sobre otros dispositivos y la escritura del CSV. El ensayo WPF guarda además el espacio de trabajo y el de Rust omite esa operación. Las cifras no miden tráfico físico de disco ni permiten estimar el ahorro durante una conversación real.
+
+### Dependencias del paquete portátil
+
+El ejecutable de `e929a56` importaba `VCRUNTIME140.dll`. Al enlazar el runtime de C de forma estática, el tamaño pasó a 997 888 bytes. La optimización durante el enlace y una unidad de generación de código redujeron el resultado a **927 744 bytes**. El script de compilación rechaza dependencias directas de las bibliotecas dinámicas de Visual C++ que comprueba con `dumpbin /DEPENDENTS`.
+
+La compilación limpia pasó las 142 pruebas locales y los controles de seis cuadros con una y dos cuentas simuladas. Se generaron dos ZIP idénticos a partir del mismo ejecutable. La copia extraída completó el ensayo corto de lectura con seis hilos reales. El cambio de binario requiere un ensayo prolongado independiente.
 
 ## Prueba opcional del selector
 
@@ -171,6 +177,12 @@ cargo build --locked --example writer_peer
 cargo test --locked direct_writer_over_stdio -- --ignored
 ```
 
+## Integración con Windows
+
+En la ventana interactiva de `e929a56` se eligió un archivo sintético mediante el selector de Windows. El nombre apareció solo en el cuadro de destino. Se quitó desde el menú del cuadro sin enviarlo.
+
+Una copia de ensayo del módulo de inicio usó una clave temporal del registro en lugar de la ruta de inicio de Windows. Se comprobó la activación, el rechazo de un estado desactualizado, la conservación del valor de otra instalación y la desactivación. Se eliminó la clave temporal al terminar. El ensayo no modificó el inicio de sesión del usuario.
+
 ## Criterios pendientes
 
-Antes de sustituir la referencia, falta observar en Desktop la actualización de un hilo ya abierto al enviar desde el editor de CodexKeep. Quedan pendientes la interacción manual con adjuntos y bandeja, el inicio de sesión en Windows y la prueba del paquete en otro equipo. La validación simultánea de dos cuentas reales y sus cuotas queda para una etapa posterior.
+Antes de sustituir la referencia, falta observar en Desktop la actualización de un hilo ya abierto al enviar desde el editor de CodexKeep. Quedan pendientes el arrastre y pegado manual de adjuntos, el uso de la bandeja, el inicio de sesión en Windows y la prueba del paquete en otro equipo. La validación simultánea de dos cuentas reales y sus cuotas queda para una etapa posterior.
