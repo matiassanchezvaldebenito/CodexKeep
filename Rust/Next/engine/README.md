@@ -1,6 +1,6 @@
 # CodexKeep para Windows · Motor Rust
 
-El ejecutable Win32 usa Rust, GDI, DPAPI y el proceso externo de Codex App Server. No requiere el runtime de .NET. Sigue en pruebas y conserva un perfil propio. La aplicación híbrida ofrece funciones adicionales.
+El ejecutable Win32 usa Rust, GDI, DPAPI y el proceso externo de Codex App Server. No requiere el runtime de .NET. Sigue en pruebas y conserva un perfil propio. La versión híbrida se conserva como referencia para comparar el comportamiento de ambas implementaciones.
 
 ## Compilar y comprobar
 

@@ -1,6 +1,6 @@
 # Validación de CodexKeep
 
-**Corte del 16 de diciembre de 2026.** El cliente nativo recuperó seis conversaciones después de interrumpir su conexión de ensayo. En pruebas de envío con una cuenta, cada instrucción produjo un solo turno. Aún falta comprobar la actualización visual en ambos clientes sin reabrir el hilo y completar ocho horas efectivas con el motor Rust.
+**Corte del 16 de diciembre de 2026.** El cliente nativo recuperó seis conversaciones después de interrumpir su conexión de ensayo. En pruebas de envío con una cuenta, cada instrucción produjo un solo turno. Dos compilaciones de Rust completaron por separado ocho horas efectivas de lectura. Aún falta comprobar la actualización visual en ambos clientes sin reabrir el hilo y el uso simultáneo de dos cuentas reales.
 
 La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz principal por Rust y Win32, pero conserva el motor de la referencia. El cliente nativo también implementa el motor en Rust. Ambos clientes consultan un proceso externo de Codex.
 
@@ -28,7 +28,7 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 | Nativa | Seis cuadros con una y dos cuentas simuladas | Dos controles Win32 aprobados sin cargar el runtime de .NET | La segunda cuenta es simulada. |
 | Nativa | Lectura y reconexión con Codex | Se recuperaron 1, 2, 4 y 6 hilos con 8, 14, 26 y 34 mensajes respectivamente, sin cambios de historial ni CLR. | Se interrumpió el proceso hijo del ensayo. La cantidad de mensajes depende del historial elegido. |
 | Nativa | Doble Enter y cola en una compilación instrumentada | Dos instrucciones, dos turnos completos. El cuadro vecino se mantuvo intacto y ambos borradores se recuperaron al reabrir. | Prueba de integración con una cuenta. El banco de envío no forma parte de la suite pública. |
-| Nativa | Estabilidad de solo lectura | 6,14 segundos efectivos con seis controles y sin cargar .NET | Se verificó el contador de la prueba corta. El objetivo de ocho horas sigue pendiente. |
+| Nativa | Estabilidad de solo lectura | Ocho horas efectivas por compilación con seis controles y sin detectar CLR. | Se excluyeron una suspensión y la minimización de las ventanas. [Detalle de los ensayos](#estabilidad-del-cliente-nativo). |
 | Híbrida | Controles locales | 46 aprobados | Incluyen borradores por cuadro, deshacer, cola, adjuntos por ruta, historial, rama del repositorio y recuperación tras reinicio. |
 | Híbrida | Pausa nocturna durante la prueba visible | Tras 6 h 59 min efectivos hubo fallos de lectura y detección de controles. Se recuperaron los seis historiales y los seis controles. La prueba acumuló 24 alertas antes de reanudar el cómputo. | Las alertas cuentan muestras. La causa exacta de la pérdida de controles sigue abierta. |
 
@@ -95,6 +95,19 @@ Con las mismas variables y el mismo hilo de ensayo, ejecuta `cargo test --locked
 ## Prueba opcional de creación de un chat de ensayo
 
 Esta prueba opcional deja un chat vacío persistente y una carpeta temporal. Usa exclusivamente un perfil independiente de ensayo con sesión iniciada. Configura `KEEP_TEST_HOME` con la ruta absoluta de ese perfil, `KEEP_TEST_CODEX` con la ruta del ejecutable y `KEEP_TEST_CREATE` con el valor `1`. Desde `Rust/Next/engine`, ejecuta `cargo test --locked create_empty_test_chat -- --ignored`. El ensayo crea un chat, cierra el lector y verifica con otro proceso que conserva el título y sigue sin mensajes. Elimina las variables de ensayo de la consola al terminar.
+
+## Estabilidad del cliente nativo
+
+El 16 de diciembre de 2026 se ejecutaron dos pruebas visibles en el mismo equipo. Cada proceso leyó un conjunto distinto de seis hilos de ensayo inactivos. Los contadores son independientes. La segunda ejecución usó el ejecutable extraído del ZIP portátil.
+
+| Revisión | Tiempo efectivo (ms) | Registros | SHA-256 del ejecutable |
+| --- | ---: | ---: | --- |
+| [d9329e3](https://github.com/matiassanchezvaldebenito/CodexKeep/commit/d9329e396d9228b9d3ebbb7a27b6aa5330780f14) | 28 801 635 | 938 | `25A6C37A178FBDD8858D38C181FAD4A492C8A9F60B211255E0F1170AC0A9156C` |
+| [e929a56](https://github.com/matiassanchezvaldebenito/CodexKeep/commit/e929a561b8566fe4cf863588a5586a22bf881158) | 28 800 047 | 937 | `8FF4D715770B0CFE31CBD012F19C1708C1A869123C9D1A4C2F3EF2EF2369A9B5` |
+
+Cada registro final indicó `done=true`, `state=ok`, `controls=6` y `clr=false`. Cada ejecución registró un intervalo excesivo coincidente con una suspensión de Windows y nueve registros con la ventana minimizada. Al restaurar las ventanas, ambas recuperaron el estado válido y reanudaron el cómputo. No se detectaron cambios en los historiales supervisados. El ensayo cubre lectura y recuperación. La entrega de mensajes durante ocho horas y la sincronización visual con Desktop requieren pruebas distintas.
+
+En una muestra de 61 segundos de `e929a56` con ambas pruebas activas, la memoria residente media fue de 14,47 MiB para el cliente y 62,40 MiB para su proceso de Codex. El consumo medio de CPU fue del 0,05 % y del 3,86 % de un núcleo, respectivamente. Se tomaron 13 lecturas. Estos valores describen esa muestra y no representan el consumo máximo de la sesión.
 
 ## Reproducir la integración de solo lectura
 
