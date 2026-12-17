@@ -8,7 +8,7 @@ La referencia 1.2 utiliza WPF y .NET 8. El híbrido sustituye la interfaz princi
 
 | Variante | Escenario | Resultado observado | Alcance |
 | --- | --- | --- | --- |
-| Nativa | Pruebas locales con Cargo | 142 aprobadas y siete pruebas de integración opcionales | Incluyen aislamiento de perfiles, almacenamiento cifrado, conciliación de pendientes y cómputo del tiempo activo. |
+| Nativa | Pruebas locales con Cargo | 143 aprobadas y seis de las siete pruebas de integración opcionales superadas en la última revisión | Incluyen aislamiento de perfiles, almacenamiento cifrado, marcas de lectura y conciliación de pendientes. Se omitió la prueba opcional que crea otro chat persistente. |
 | Nativa | Selección de conversaciones | El selector Win32 encontró un hilo de ensayo por carpeta y verificó la misma conversación al seleccionarla. | Una cuenta real, sin envíos. La búsqueda por proyecto, los cambios de cuenta y las respuestas tardías se verificaron con datos simulados. |
 | Nativa | Creación en carpeta | Dos chats nuevos conservaron el título y la carpeta. Una segunda conexión confirmó que ambos estaban vacíos. | Se utilizó una cuenta real y un espacio local de ensayo separado. Los cambios de identidad y los fallos de escritura se simularon. |
 | Nativa | Repositorios por cuadro | La rama detectada desde la raíz de un repositorio real y desde una subcarpeta coincidió con `git branch --show-current`. | Se probaron con datos locales el cambio de cuenta, la persistencia de carpetas y los avisos por copia compartida. Los casos de worktree, submódulo y HEAD separado usan metadatos sintéticos. |
@@ -55,6 +55,12 @@ En el ejecutable portátil de la segunda prueba de estabilidad se usaron dos hil
 - Al intercambiar los cuadros por arrastre, cada historial acompañó a su encabezado. Tras cerrar el segundo cuadro, **Deshacer** restauró la conversación en su posición.
 
 Un ensayo independiente con el motor Rust retiró un mensaje de la cola real tras comprobar los identificadores del cliente y de la entrada. El banco de pruebas omitió la pausa de revisión que ejecuta la interfaz y el motor rechazó la recuperación inicial. En una segunda ejecución se comprobó que la cola estaba vacía y que el hilo conservaba seis turnos. Tras activar la revisión se recuperó el texto exacto como borrador y se verificó al reabrir el espacio cifrado. No se repitió el envío.
+
+### Actualización de Desktop con el hilo abierto
+
+Una prueba con el motor Rust envió una instrucción por la cola de Codex mientras el usuario observaba la conversación abierta en Desktop. El usuario confirmó que la respuesta apareció sin recargar ni cambiar de hilo. El historial pasó de seis a siete turnos en esa conversación y se mantuvo en cuatro en la segunda. El envío anterior desde el editor Win32 y esta comprobación visual fueron ensayos separados.
+
+La prueba de lectura de la revisión `b523534` usó los dos historiales reales en un espacio cifrado de ensayo. Un clic simulado sobre el primer historial dejó únicamente el segundo marcado como nuevo después de reabrir el espacio. Las pruebas locales cubren además dos perfiles sintéticos con el mismo identificador de conversación.
 
 ## Reproducir las pruebas locales
 
@@ -160,9 +166,23 @@ El 16 de diciembre de 2026 se ejecutaron dos pruebas visibles en el mismo equipo
 | [d9329e3](https://github.com/matiassanchezvaldebenito/CodexKeep/commit/d9329e396d9228b9d3ebbb7a27b6aa5330780f14) | 28 801 635 | 938 | `25A6C37A178FBDD8858D38C181FAD4A492C8A9F60B211255E0F1170AC0A9156C` |
 | [e929a56](https://github.com/matiassanchezvaldebenito/CodexKeep/commit/e929a561b8566fe4cf863588a5586a22bf881158) | 28 800 047 | 937 | `8FF4D715770B0CFE31CBD012F19C1708C1A869123C9D1A4C2F3EF2EF2369A9B5` |
 
-Cada registro final indicó `done=true`, `state=ok`, `controls=6` y `clr=false`. Cada ejecución registró un intervalo excesivo coincidente con una suspensión de Windows y nueve registros con la ventana minimizada. Al restaurar las ventanas, ambas recuperaron el estado válido y reanudaron el cómputo. No se detectaron cambios en los historiales supervisados. El ensayo cubre lectura y recuperación. La entrega de mensajes durante ocho horas y la sincronización visual con Desktop requieren pruebas distintas.
+Cada registro final indicó `done=true`, `state=ok`, `controls=6` y `clr=false`. Cada ejecución registró un intervalo excesivo coincidente con una suspensión de Windows y nueve registros con la ventana minimizada. Al restaurar las ventanas, ambas recuperaron el estado válido y reanudaron el cómputo. No se detectaron cambios en los historiales supervisados. El ensayo cubre lectura y recuperación. Los ensayos de entrega y sincronización con Desktop se documentan por separado.
 
 En una muestra de 61 segundos de `e929a56` con ambas pruebas activas, la memoria residente media fue de 14,47 MiB para el cliente y 62,40 MiB para su proceso de Codex. El consumo medio de CPU fue del 0,05 % y del 3,86 % de un núcleo, respectivamente. Se tomaron 13 lecturas. Estos valores describen esa muestra y no representan el consumo máximo de la sesión.
+
+### Seguimiento del 17 de diciembre
+
+Los ensayos terminaron a las 14:00 de Chile por decisión de limitar la duración. Las tres ventanas leyeron los mismos seis hilos de ensayo en procesos independientes. Los intervalos se solapan y cada fila recoge la última muestra registrada antes del corte. Ninguna de estas ejecuciones alcanzó las ocho horas. El indicador `done` permaneció en `false`.
+
+| Revisión | Tiempo efectivo (ms) | Registros | SHA-256 del ejecutable |
+| --- | ---: | ---: | --- |
+| `96aab2f` | 10 406 116 | 399 | `D79287B5F2327F0DFBD22ED4725B1344D1C1DE044F60B30ED3E11D28C15F0F1F` |
+| `1f6d6c4` | 4 274 363 | 138 | `BFD83B963213F0C2A8DE06B2DB687C1759EF4CAB83FD14F3A563F5FFFE8E2260` |
+| `b523534` | 3 896 885 | 126 | `EF81FADB43175230316F39589727C19B4F1EFD9B0B5294B4A1F730075072DA25` |
+
+Los registros conservaron seis controles, historiales sin cambios y ausencia de CLR. En `96aab2f` se registraron 64 muestras consecutivas con la ventana minimizada. El contador permaneció en 566 894 ms durante la pausa y en la primera muestra tras restaurarla. El control verifica la visibilidad de los controles Win32 y sigue leyendo con la sesión bloqueada. No acredita que una persona observara la pantalla durante todo el intervalo.
+
+En las 126 muestras del proceso nativo de `b523534`, la mediana de memoria residente fue de 19,31 MiB y la de memoria privada comprometida de 2,74 MiB. Entre la primera y la última muestra el proceso acumuló 1,83 segundos de CPU. Estas cifras excluyen el proceso externo de Codex. El ejecutable extraído pesaba 928 768 bytes. El SHA-256 del ZIP fue `18B13DF2C9890AC4D655F804CE0F44C3B7EBAEE7B71AB0DA0A9A7EB37B93D4C5`.
 
 ## Reproducir la integración de solo lectura
 
@@ -197,6 +217,8 @@ En la ventana interactiva de `e929a56` se eligió un archivo sintético mediante
 
 Una copia de ensayo del módulo de inicio usó una clave temporal del registro en lugar de la ruta de inicio de Windows. Se comprobó la activación, el rechazo de un estado desactualizado, la conservación del valor de otra instalación y la desactivación. Se eliminó la clave temporal al terminar. El ensayo no modificó el inicio de sesión del usuario.
 
+Un ensayo instrumentado comprobó que el botón de diagnóstico del encabezado generó un solo informe local con cero y dos cuadros, sin incluir el texto de los mensajes. Se comprobó el contenido antes de mostrar el diálogo. Para el pegado de imágenes, una prueba con un portapapeles simulado comprobó el destino de la captura y su recuperación tras verificar el perfil.
+
 ## Criterios pendientes
 
-Antes de sustituir la referencia, falta observar en Desktop la actualización de un hilo ya abierto al enviar desde el editor de CodexKeep. Quedan pendientes el arrastre y pegado manual de adjuntos, el uso de la bandeja, el inicio de sesión en Windows y la prueba del paquete en otro equipo. La validación simultánea de dos cuentas reales y sus cuotas queda para una etapa posterior.
+Quedan pendientes el arrastre y pegado manual de adjuntos, el uso de la bandeja, el inicio de sesión en Windows y la prueba del paquete en otro equipo. La validación simultánea de dos cuentas reales y sus cuotas queda para una etapa posterior.
