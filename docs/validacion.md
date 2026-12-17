@@ -219,6 +219,20 @@ Una copia de ensayo del módulo de inicio usó una clave temporal del registro e
 
 Un ensayo instrumentado comprobó que el botón de diagnóstico del encabezado generó un solo informe local con cero y dos cuadros, sin incluir el texto de los mensajes. Se comprobó el contenido antes de mostrar el diálogo. Para el pegado de imágenes, una prueba con un portapapeles simulado comprobó el destino de la captura y su recuperación tras verificar el perfil.
 
+### Comprobación del paquete portátil `b523534`
+
+Se abrió el ejecutable extraído del ZIP con un espacio cifrado de ensayo y dos conversaciones de una misma cuenta. Ambos cuadros mostraban **Respuesta nueva**. Al enfocar el primer editor, solo se retiró su aviso. Tras cerrar y volver a abrir la aplicación, los dos hilos conservaron sus últimas respuestas y el segundo mantuvo el aviso.
+
+El menú del encabezado abrió **Diagnóstico local**. El diálogo separó la memoria y el tiempo de CPU del cliente de los del servidor de Codex. No mostró mensajes, rutas ni identificadores de los hilos.
+
 ## Criterios pendientes
 
 Quedan pendientes el arrastre y pegado manual de adjuntos, el uso de la bandeja, el inicio de sesión en Windows y la prueba del paquete en otro equipo. La validación simultánea de dos cuentas reales y sus cuotas queda para una etapa posterior.
+
+### Cómo reproducir las comprobaciones pendientes
+
+1. **Segundo equipo físico.** En Windows x64, usa una sesión de ensayo con Codex disponible. Compara el SHA-256 del ZIP y del ejecutable extraído con los de la compilación evaluada. En PowerShell, ejecuta `.\CodexKeep.exe --demo`, comprueba los seis cuadros y cierra la ventana. Abre el ejecutable con doble clic y comprueba que puedes retomar un hilo de ensayo sin copiar datos del primer equipo.
+2. **Inicio de sesión.** Con una sola cuenta predeterminada y sin `CODEX_HOME` personalizado, activa **Iniciar con Windows** desde la [bandeja](../Rust/Next/engine/README.md#bandeja-de-windows). Cierra la aplicación y vuelve a iniciar sesión en Windows. Comprueba que se abre una sola instancia y recupera el hilo. Desactiva la opción y repite el inicio de sesión para comprobar que ya no se abre.
+3. **Dos cuentas.** [Añade la segunda cuenta de ensayo](../Rust/Next/engine/README.md#administrar-cuentas). Abre un hilo de cada una y compara la cuota de cada cuadro con la de su perfil. Deja borradores distintos sin enviarlos y reinicia el cliente. Cada borrador debe seguir en su cuenta e hilo originales.
+
+Registra la versión de Windows, las huellas y el resultado de cada paso. Omite nombres de cuenta, rutas locales y contenido de las conversaciones.
