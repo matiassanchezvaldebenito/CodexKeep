@@ -1,11 +1,11 @@
 param([switch]$Fetch)
 $ErrorActionPreference='Stop'
-Set-Location -LiteralPath $PSScriptRoot
 . "$PSScriptRoot/msvc.ps1"
 $oldPath=$env:Path
 $oldHome=$env:CARGO_HOME
 $oldLib=$env:LIB
 $oldInclude=$env:INCLUDE
+Push-Location -LiteralPath $PSScriptRoot
 try {
     if(Test-Path ../toolchain/bin/cargo.exe){
         $env:Path="$(Resolve-Path ../toolchain/bin);$oldPath"
@@ -39,5 +39,5 @@ try {
     $env:CARGO_HOME=$oldHome
     $env:LIB=$oldLib
     $env:INCLUDE=$oldInclude
-    Set-Location -LiteralPath $PSScriptRoot
+    Pop-Location
 }

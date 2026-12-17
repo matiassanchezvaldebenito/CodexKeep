@@ -73,7 +73,9 @@ El [script de compilación](../Rust/Next/build-engine.ps1) ejecuta las pruebas d
 Además del entorno de Rust, instala el SDK de .NET 8 con escritorio de Windows para compilar la referencia WPF. Desde la raíz del repositorio, ejecuta los comandos en orden y detente si falla una compilación.
 
 ```powershell
+$raiz = (Get-Location).Path
 ./Rust/Next/build-engine.ps1
+if ((Get-Location).Path -ne $raiz) { throw 'Cambió la carpeta de trabajo' }
 dotnet build ./Rust/Next/reference/MatrixVerification.csproj -c Release
 ./Rust/Next/compare-engine.ps1
 ```
@@ -93,6 +95,18 @@ Medianas de tres ejecuciones por interfaz el 16 de diciembre de 2026.
 El tiempo de CPU durante el desplazamiento varió entre 109 y 516 ms en Rust y entre 3 750 y 4 234 ms en WPF. La duración incluye las esperas programadas y depende de cómo Windows despache los temporizadores.
 
 La memoria se mide al cargar 24 turnos por cuadro. El tiempo de CPU suma el trabajo de todos los hilos del proceso. El intervalo de pausa puede incluir trabajo pendiente de la carga. Una lectura de cero indica que el contador no registró un incremento. Estos resultados describen la interfaz en este equipo y excluyen la sincronización, el almacenamiento de conversaciones reales y el servidor externo.
+
+### Medición del portátil con enlace estático
+
+El 17 de diciembre se repitieron los tres pares con [96aab2f](https://github.com/matiassanchezvaldebenito/CodexKeep/commit/96aab2f806104d814c69c40209171e400368a012). Estas son las medianas con la misma carga sintética. La prueba de estabilidad se ejecutaba en otro proceso. Las diferencias entre días no se pueden atribuir únicamente al cambio de enlace.
+
+| Medición | Rust y Win32 | WPF 1.2 |
+| --- | ---: | ---: |
+| Memoria residente | 18,50 MiB | 242,93 MiB |
+| Memoria privada comprometida | 3,56 MiB | 179,32 MiB |
+| CPU durante la pausa | 0 ms | 1 781 ms |
+| CPU durante el desplazamiento | 78 ms | 4 313 ms |
+| Tiempo transcurrido durante el desplazamiento | 5 859 ms | 5 726 ms |
 
 ### Cliente híbrido
 
